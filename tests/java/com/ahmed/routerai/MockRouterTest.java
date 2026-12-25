@@ -1009,19 +1009,19 @@ public class MockRouterTest {
             &&prJson.contains("\"found\":true")
             &&prJson.contains("\"Downstream_current_rate\":\"48.1\"")
             &&prJson.contains("\"Downstream_noise_margin\":\"6.4\""));
-        check("PROBE LAN ports read as ports and named pages keep their markers",
+        check("PROBE LAN ports read as ports, published candidates no longer probed",
             prJson.contains("\"lanPorts\":{\"attempted\":true")
             &&prJson.contains("\"LinkSpeed\":\"1000\"")
-            &&prJson.contains("{\"nextPage\":\"Basic_clients_lua.lua\",\"attempted\":true,\"status\":200,\"marker\":\"OBJ_CLIENTS_ID\",\"found\":true,\"origin\":\"published-candidate\"")
-            &&prJson.contains("\"marker\":\"OBJ_TOTALSPEED_ID\",\"found\":true"));
+            &&prJson.contains("\"fieldCount\":")
+            &&!prJson.contains("Basic_clients_lua.lua")
+            &&!prJson.contains("Internet_WANInfo_lua.lua"));
         // Same probes with no marker anywhere: nothing is invented.
         RouterCore.Transport prT2=(m,u,bb,ref,x,jar,sess2)->resp(200,"<html><body>no markers here</body></html>");
         RouterCore.Session prSess2=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),prT2);
         String prJson2=prSess2.explorePostLogin(prRoot,45000L);
         check("PROBE without a marker stays غير متاح with no fields",
             prJson2.contains("\"dsl\":{\"attempted\":true")&&prJson2.contains("\"found\":false")
-            &&!prJson2.contains("\"fields\":")
-            &&prJson2.contains("\"nextPage\":\"Basic_clients_lua.lua\",\"attempted\":true,\"status\":200,\"marker\":\"OBJ_CLIENTS_ID\",\"found\":false"));
+            &&!prJson2.contains("\"fields\":")&&!prJson2.contains("\"fieldCount\":"));
         // Setting-changing handlers are never executed by discovery.
         check("DENY deviceManag and accountManag handlers",
             RouterCore.Session.exploreDenyToken("/common_page/deviceManag_lua.lua").equals("devicemanag")
@@ -1042,8 +1042,8 @@ public class MockRouterTest {
         String rtJson=rtSess.explorePostLogin(rtRoot,45000L);
         check("EXPLORE a menu page that 404s is retried once through getpage.lua",
             rtReq.contains("/ManagDiag_arpTable_t.lp")
-            &&rtReq.contains("/getpage.lua?nextpage=ManagDiag_arpTable_t.lp")
-            &&rtReq.stream().filter(v->v.equals("/getpage.lua?nextpage=ManagDiag_arpTable_t.lp")).count()==1);
+            &&rtReq.stream().anyMatch(v->v.startsWith("/getpage.lua?")&&v.endsWith("nextpage=ManagDiag_arpTable_t.lp"))
+            &&rtReq.stream().filter(v->v.endsWith("nextpage=ManagDiag_arpTable_t.lp")).count()<=2);
         check("EXPLORE the retry is recorded and priority pages are counted apart",
             rtJson.contains("\"origin\":\"menu-retry\"")
             &&rtJson.contains("\"pagesPriority\":")&&rtJson.contains("\"pagesInventory\":"));
@@ -1064,6 +1064,37 @@ public class MockRouterTest {
         RouterBridge.releaseConnectGuard();
         check("GUARD is released for the next owner",RouterBridge.acquireConnectGuard());
         RouterBridge.releaseConnectGuard();
+        // 10) Field extraction reads the firmware's own block, whatever the
+        //     element names are, and drops secret-shaped ones.
+        String xmlChild="<ajax_response><OBJ_DSLINTERFACE_ID><Downstream_current_rate>48.1</Downstream_current_rate>"
+            +"<SNR_Margin>6.4</SNR_Margin><WlanPassphrase>topsecret</WlanPassphrase></OBJ_DSLINTERFACE_ID></ajax_response>";
+        String fj=RouterCore.Session.fieldsJson(xmlChild,"OBJ_DSLINTERFACE_ID");
+        check("FIELDS reads child elements generically and skips secrets",
+            fj.contains("\"Downstream_current_rate\":\"48.1\"")&&fj.contains("\"SNR_Margin\":\"6.4\"")
+            &&!fj.contains("topsecret"));
+        String xmlAttr="<OBJ_ETH_ID Instance=\"1\" Status=\"Up\" LinkSpeed=\"1000\" />";
+        String fa=RouterCore.Session.fieldsJson(xmlAttr,"OBJ_ETH_ID");
+        check("FIELDS falls back to attributes when the block has no children",
+            fa.contains("\"Status\":\"Up\"")&&fa.contains("\"LinkSpeed\":\"1000\""));
+        // 11) A page the menu listed without a pid is retried with the pid
+        //     the firmware served in the same session.
+        List<String> pidReq=new ArrayList<>();
+        RouterCore.Transport pidT=(m,u,bb,ref,x,jar,sess2)->{
+            String p2=u.getPath(); String q2=u.getRawQuery()==null?"":u.getRawQuery();
+            pidReq.add(p2+(q2.isEmpty()?"":"?"+q2));
+            if(p2.equals("/getpage.lua")&&q2.contains("pid=1002")&&q2.contains("nextpage=Localnet_LanMgrIpv4_t.lp"))
+                return resp(200,"<html><body>lan</body></html>");
+            if(p2.equals("/getpage.lua")&&q2.contains("ManagDiag_arpTable_t.lp"))return resp(200,"<html><body>arp</body></html>");
+            if(p2.endsWith("arpTable_t.lp"))return resp(404,"no");
+            return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session pidSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),pidT);
+        RouterCore.Resp pidRoot=resp(200,"<html><body><a href='/getpage.lua?pid=1002&nextpage=Localnet_LanMgrIpv4_t.lp'>lan</a>"
+            +"<a href='/ManagDiag_arpTable_t.lp'>arp</a></body></html>");
+        pidRoot.uri=new URI("https://192.168.1.1/");
+        String pidJson=pidSess.explorePostLogin(pidRoot,45000L);
+        check("RETRY reuses the pid the firmware served",
+            pidReq.contains("/getpage.lua?pid=1002&nextpage=ManagDiag_arpTable_t.lp")
+            &&pidJson.contains("\"origin\":\"menu-retry\""));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);

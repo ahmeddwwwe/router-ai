@@ -331,6 +331,9 @@ public final class RouterCore {
         final List<String> queryCandidates=new ArrayList<>();
         /** Requests actually made to the one allowed navigation endpoint. */
         final List<String> navRequests=new ArrayList<>();
+        /** pids the firmware itself served successfully, in first-seen order;
+         *  a page the menu listed without one is retried with these. */
+        final List<String> observedPids=new ArrayList<>();
         final String attemptId=currentAttemptId;
         final List<Field> formFields=new ArrayList<>(); final List<Field> sentFields=new ArrayList<>();
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
@@ -707,7 +710,7 @@ public final class RouterCore {
         String explorePostLogin(Resp root,long budgetMs)throws Exception{
             // Discovery never needs more than 256KB per page; lower the read
             // cap so a hostile/broken body cannot buffer 1MB each time.
-            int prevCap=readCap; readCap=262144; queryCandidates.clear(); navRequests.clear();
+            int prevCap=readCap; readCap=262144; queryCandidates.clear(); navRequests.clear(); observedPids.clear();
             try{ return explorePostLoginInner(root,budgetMs); }
             finally{ readCap=prevCap; }
         }
@@ -727,17 +730,60 @@ public final class RouterCore {
             Matcher m=Pattern.compile("(?is)<"+Pattern.quote(name)+">([^<]{0,120})</"+Pattern.quote(name)+">").matcher(body);
             return m.find()?m.group(1).trim():"";
         }
-        static String fieldsJson(String body,String[] names){
+        /** Field values are read from the firmware's own OBJ block: every
+         *  child element name/value inside <marker>...</marker>, and if the
+         *  block carries attributes instead, those. Nothing is looked up by
+         *  a guessed name list, so a differently-named firmware still yields
+         *  its real fields; secret-shaped names are dropped. */
+        static String fieldsJson(String body,String marker){
             StringBuilder b=new StringBuilder("{");
+            if(body==null||marker==null||marker.isEmpty())return b.append('}').toString();
+            String block="";
+            Matcher open=Pattern.compile("(?is)<"+Pattern.quote(marker)+"(?:\\s[^>]*)?>(.*?)</"+Pattern.quote(marker)+">").matcher(body);
+            if(open.find())block=open.group(1);
+            List<String> seen=new ArrayList<>();
             boolean first=true;
-            for(String n:names){
-                String v=xmlField(body,n);
-                if(v.isEmpty())continue;
-                if(!first)b.append(',');
-                first=false;
-                b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v)).append('"');
+            if(!block.isEmpty()){
+                Matcher m=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})>([^<]{0,120})</\\1>").matcher(block);
+                while(m.find()&&seen.size()<40){
+                    String n=m.group(1), v=m.group(2).trim();
+                    if(v.isEmpty()||seen.contains(n))continue;
+                    if(n.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk).*"))continue;
+                    seen.add(n);
+                    if(!first)b.append(',');
+                    first=false;
+                    b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v.length()>60?v.substring(0,60):v)).append('"');
+                }
+            }
+            if(seen.isEmpty()){
+                Matcher tag=Pattern.compile("(?is)<"+Pattern.quote(marker)+"((?:\\s+[A-Za-z_][A-Za-z0-9_.\\-]*=\"[^\"]{0,120}\")+)\\s*/?>").matcher(body);
+                if(tag.find()){
+                    Matcher a=Pattern.compile("([A-Za-z_][A-Za-z0-9_.\\-]*)=\"([^\"]{0,120})\"").matcher(tag.group(1));
+                    while(a.find()&&seen.size()<40){
+                        String n=a.group(1), v=a.group(2).trim();
+                        if(v.isEmpty()||seen.contains(n))continue;
+                        if(n.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk).*"))continue;
+                        seen.add(n);
+                        if(!first)b.append(',');
+                        first=false;
+                        b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v.length()>60?v.substring(0,60):v)).append('"');
+                    }
+                }
             }
             return b.append('}').toString();
+        }
+        static int countFields(String body,String marker){
+            String f=fieldsJson(body,marker);
+            int n=0; for(int i=0;i<f.length();i++)if(f.charAt(i)==':')n++;
+            return n;
+        }
+        /** Bounded, redacted look at the data body so a firmware whose block
+         *  shape we did not anticipate still shows what it returned. */
+        static String bodyPreview(String body){
+            if(body==null)return "";
+            String v=body.replaceAll("\\s+"," ").trim();
+            v=v.replaceAll("(?i)(password|passwd|psk|token|secret|passphrase|wpapsk)\\s*[=:]\\s*\\S+","$1=<redacted>");
+            return v.length()>400?v.substring(0,400)+"…":v;
         }
         /** Page-then-data chain: the published protocol requires opening the
          *  page first (it sets session state) and sending it as the Referer
@@ -751,6 +797,10 @@ public final class RouterCore {
                 long t0=System.nanoTime();
                 pr=raw("GET",page,null,root.uri,false);
                 recordRouterActivity("GET",page,pr.code,(System.nanoTime()-t0)/1000000L,pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length);
+                if(pr.code==200){
+                    String op=navPid(page);
+                    if(!op.isEmpty()&&!observedPids.contains(op)&&observedPids.size()<4)observedPids.add(op);
+                }
                 navRequests.add("{\"path\":\""+jsonEsc(safePath(page))+"\",\"params\":"+navParamsJson(page)
                     +",\"pid\":\""+jsonEsc(navPid(page))+"\",\"nextPage\":\""+jsonEsc(navNextPage(page))+"\",\"status\":"+pr.code
                     +",\"bytes\":"+(pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length)
@@ -775,35 +825,9 @@ public final class RouterCore {
              .append(",\"marker\":\"").append(jsonEsc(marker)).append("\",\"found\":").append(found)
              .append(",\"source\":\"").append(jsonEsc(PROBE_SOURCE)).append('"');
             if(!pageErr.isEmpty())b.append(",\"error\":\"").append(jsonEsc(pageErr)).append('"');
-            if(found)b.append(",\"fields\":").append(fieldsJson(body,fields));
-            return b.append('}').toString();
-        }
-        /** A named page from a published source: fetched through the same
-         *  navigation contract, kept only if the documented marker appears. */
-        String namedPageProbe(Resp root,String nextPage,String marker,long start,long budgetMs){
-            String url="/"+NAV_ENDPOINT+"?pid=1005&nextpage="+nextPage;
-            if((System.nanoTime()-start)/1000000L>=budgetMs)
-                return "{\"nextPage\":\""+jsonEsc(nextPage)+"\",\"attempted\":false,\"reason\":\"وقفنا عند حد الميزانية\",\"origin\":\"published-candidate\",\"source\":\""+jsonEsc(PROBE_SOURCE)+"\"}";
-            URI u; Resp r=null; String err="";
-            try{
-                u=resolveAgainst(root.uri,url);
-                String why=navQueryReason(u);
-                if(!why.isEmpty())return "{\"nextPage\":\""+jsonEsc(nextPage)+"\",\"attempted\":false,\"reason\":\""+jsonEsc(why)+"\",\"origin\":\"published-candidate\"}";
-                long t0=System.nanoTime();
-                r=raw("GET",u,null,root.uri,false);
-                recordRouterActivity("GET",u,r.code,(System.nanoTime()-t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
-                navRequests.add("{\"path\":\""+jsonEsc(safePath(u))+"\",\"params\":["+navParamsJson(u).substring(1)
-                    +",\"pid\":\""+jsonEsc(navPid(u))+"\",\"nextPage\":\""+jsonEsc(nextPage)+"\",\"status\":"+r.code
-                    +",\"bytes\":"+(r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length)
-                    +",\"origin\":\"published-candidate\"}");
-            }catch(Exception e){err=e.getClass().getSimpleName();}
-            String body=r==null||r.body==null?"":r.body;
-            boolean found=body.contains("<"+marker+">");
-            StringBuilder b=new StringBuilder("{");
-            b.append("\"nextPage\":\"").append(jsonEsc(nextPage)).append("\",\"attempted\":").append(err.isEmpty())
-             .append(",\"status\":").append(r==null?0:r.code).append(",\"marker\":\"").append(jsonEsc(marker))
-             .append("\",\"found\":").append(found).append(",\"origin\":\"published-candidate\",\"source\":\"").append(jsonEsc(PROBE_SOURCE)).append('"');
-            if(!err.isEmpty())b.append(",\"error\":\"").append(jsonEsc(err)).append('"');
+            if(found)b.append(",\"fields\":").append(fieldsJson(body,marker))
+                .append(",\"fieldCount\":").append(countFields(body,marker));
+            if(!body.isEmpty())b.append(",\"preview\":\"").append(jsonEsc(bodyPreview(body))).append('"');
             return b.append('}').toString();
         }
         String probesJson(Resp root,long start,long budgetMs){
@@ -811,8 +835,7 @@ public final class RouterCore {
                     "common_page/internet_dsl_interface_lua.lua","OBJ_DSLINTERFACE_ID",DSL_FIELDS,start,budgetMs)
                 +",\"lanPorts\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid=123&nextpage=Localnet_LocalnetStatusAd_t.lp",
                     "common_page/lanStatus_lua.lua","OBJ_ETH_ID",LAN_PORT_FIELDS,start,budgetMs)
-                +",\"named\":["+namedPageProbe(root,"Basic_clients_lua.lua","OBJ_CLIENTS_ID",start,budgetMs)
-                +","+namedPageProbe(root,"Internet_WANInfo_lua.lua","OBJ_TOTALSPEED_ID",start,budgetMs)+"]}";
+                +"}";
         }
         String explorePostLoginInner(Resp root,long budgetMs)throws Exception{
             // Phase 1: the priority evidence probes run before the crawl and
@@ -855,6 +878,10 @@ public final class RouterCore {
                     try{r=raw("GET",uri,null,referer,false);}
                     catch(Exception e){recordRouterActivity("GET",uri,0,(System.nanoTime()-t0)/1000000L,0);skipped.add(skipJson(path,"فشل الجلب: "+e.getClass().getSimpleName()));continue;}
                     recordRouterActivity("GET",uri,r.code,(System.nanoTime()-t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
+                    if(isNavEndpoint(uri)&&r.code==200){
+                        String op=navPid(uri);
+                        if(!op.isEmpty()&&!observedPids.contains(op)&&observedPids.size()<4)observedPids.add(op);
+                    }
                     if(isNavEndpoint(uri))navRequests.add("{\"path\":\""+jsonEsc(path)+"\",\"params\":"+navParamsJson(uri)
                         +",\"pid\":\""+jsonEsc(navPid(uri))+"\",\"nextPage\":\""+jsonEsc(navNextPage(uri))+"\",\"status\":"+r.code
                         +",\"bytes\":"+(r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length)
@@ -866,11 +893,19 @@ public final class RouterCore {
                     if(r.code==404&&path.endsWith(".lp")&&!isNavEndpoint(uri)){
                         String base=path.substring(path.lastIndexOf('/')+1);
                         if(!base.isEmpty()&&exploreDenyToken(base).isEmpty()){
-                            try{
-                                URI nu=resolveAgainst(root.uri,"/"+NAV_ENDPOINT+"?nextpage="+base);
-                                String nk=safePath(nu)+"?"+nu.getRawQuery();
-                                if(!seen.contains(nk)){seen.add(nk);queue.add(new Object[]{nu,depth,uri,null,"menu-retry"});}
-                            }catch(Exception ignored){}
+                            // The wrapper needs a pid: use the ones the firmware
+                            // itself served in this session, never an invented one.
+                            List<String> pids=observedPids.isEmpty()
+                                ? java.util.Collections.singletonList("")
+                                : observedPids.subList(0,Math.min(2,observedPids.size()));
+                            for(String pid:pids){
+                                try{
+                                    String url="/"+NAV_ENDPOINT+"?"+(pid.isEmpty()?"":"pid="+pid+"&")+"nextpage="+base;
+                                    URI nu=resolveAgainst(root.uri,url);
+                                    String nk=safePath(nu)+"?"+nu.getRawQuery();
+                                    if(!seen.contains(nk)){seen.add(nk);queue.add(new Object[]{nu,depth,uri,null,"menu-retry"});}
+                                }catch(Exception ignored){}
+                            }
                         }
                     }
                     item[3]=r;

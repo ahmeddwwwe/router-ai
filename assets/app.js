@@ -791,6 +791,8 @@ function buildDiagnosticReport(attempt, meta) {
     firmwareEvidence: clean(pl.firmwareEvidence || "", 500),
     security: firmwareSecurity(clean(pl.firmware || "")),
     pagesFetched: Number.isInteger(pl.pagesFetched) ? pl.pagesFetched : 0,
+    pagesPriority: Number.isInteger(pl.pagesPriority) ? pl.pagesPriority : 0,
+    pagesInventory: Number.isInteger(pl.pagesInventory) ? pl.pagesInventory : 0,
     budgetMs: Number.isInteger(pl.budgetMs) ? pl.budgetMs : null,
     budgetStop: pl.budgetStop === true,
     queue: (Array.isArray(pl.queue) ? pl.queue : []).slice(0, 100).map(cleanPath),
@@ -806,22 +808,21 @@ function buildDiagnosticReport(attempt, meta) {
           page: cleanPath(o.page || ""), pageStatus: Number.isInteger(o.pageStatus) ? o.pageStatus : null,
           dataPath: cleanPath(o.dataPath || ""), dataStatus: Number.isInteger(o.dataStatus) ? o.dataStatus : null,
           marker: clean(o.marker || "", 40), source: clean(o.source || "", 200),
-          fields: cleanFields2(o.fields) }; };
-      return { dsl: chain(pr.dsl), lanPorts: chain(pr.lanPorts),
-        named: (Array.isArray(pr.named) ? pr.named : []).slice(0, 4).map((n) => ({
-          nextPage: clean(String(n && n.nextPage || ""), 80), attempted: !!(n && n.attempted),
-          status: Number.isInteger(n && n.status) ? n.status : null,
-          marker: clean(n && n.marker || "", 40), found: !!(n && n.found),
-          origin: clean(n && n.origin || "", 40) })) }; })(),
+          fields: cleanFields2(o.fields),
+          fieldCount: Number.isInteger(o.fieldCount) ? o.fieldCount : 0,
+          preview: clean(String(o.preview || ""), 420) }; };
+      return { dsl: chain(pr.dsl), lanPorts: chain(pr.lanPorts) }; })(),
     navAllowed: (() => { const n = (pl.navAllowed) || {};
       return { endpoint: clean(n.endpoint || "", 40),
         params: (Array.isArray(n.params) ? n.params : []).slice(0, 4).map((x) => clean(x, 20)) }; })(),
-    navRequests: (Array.isArray(pl.navRequests) ? pl.navRequests : []).slice(0, 60).map((n) => ({
+    navRequests: (Array.isArray(pl.navRequests) ? pl.navRequests : []).slice(0, 90).map((n) => ({
       path: cleanPath(n && n.path || ""),
       params: (Array.isArray(n && n.params) ? n.params : []).slice(0, 4).map((x) => clean(x, 20)),
+      pid: clean(String(n && n.pid || ""), 12),
       nextPage: clean(String(n && n.nextPage || ""), 120),
       status: Number.isInteger(n && n.status) ? n.status : null,
-      bytes: Number.isInteger(n && n.bytes) ? n.bytes : null })),
+      bytes: Number.isInteger(n && n.bytes) ? n.bytes : null,
+      origin: clean(n && n.origin || "", 30) })),
     pages: (Array.isArray(pl.pages) ? pl.pages : []).slice(0, 60).map((x) => ({
       path: cleanPath(x && x.path || ""), status: Number.isInteger(x && x.status) ? x.status : null,
       bytes: Number.isInteger(x && x.bytes) ? x.bytes : null,
