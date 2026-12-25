@@ -99,7 +99,7 @@ public final class RouterCore {
                     else if(low.startsWith("domain=")) c.domain=a.substring(7).trim().replaceFirst("^\\.","");
                     else if(low.equals("secure")) c.secure=true;
                     else if(low.startsWith("max-age=")) { try{long s=Long.parseLong(a.substring(8).trim()); c.expiresAt=s<=0?0:System.currentTimeMillis()+s*1000;}catch(Exception ignored){} }
-                    else if(low.startsWith("expires=")) { try{c.expiresAt=Date.parse(a.substring(8).trim());}catch(Exception ignored){} }
+                    else if(low.startsWith("expires=")) { long exp=parseCookieDate(a.substring(8).trim()); if(exp>=0)c.expiresAt=exp; }
                 }
                 if(c.path==null||c.path.isEmpty()||c.path.charAt(0)!='/') c.path="/";
                 if(c.expiresAt<=System.currentTimeMillis()) map.remove(c.key()); else map.put(c.key(),c);
@@ -119,6 +119,15 @@ public final class RouterCore {
             return String.join("; ",out);
         }
         List<String> names(){ List<String> n=new ArrayList<>(); for(Cookie c:map.values()) if(!n.contains(c.name))n.add(c.name); return n; }
+    }
+    static long parseCookieDate(String v){
+        // RFC 6265 IMF-fixdate first; legacy RFC850/asctime as fallbacks.
+        // Date.parse is deprecated and locale-dependent, so it is not used.
+        String[] pats={"EEE, dd MMM yyyy HH:mm:ss zzz","EEEE, dd-MMM-yy HH:mm:ss zzz","EEE MMM d HH:mm:ss yyyy","EEE, dd MMM yyyy HH:mm:ss 'GMT'"};
+        for(String pat:pats){ try{ java.text.SimpleDateFormat f=new java.text.SimpleDateFormat(pat,Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("GMT")); f.setLenient(false);
+            return f.parse(v).getTime(); }catch(Exception ignored){} }
+        return -1L;
     }
     static final class Resp {
         int code; URI uri; String body=""; String server; String contentType; boolean truncated;
@@ -193,6 +202,7 @@ public final class RouterCore {
                 Form form=chooseForm(page.body);
                 if(form==null) return done("no-login-form","وصلنا لجهاز، لكن ما لقيناش نموذج دخول معروف، فما بعتنا أي بيانات. تأكد من المتصفح أن العنوان ده راوترك.");
                 String scripts=fetchScripts(page);
+                if(scripts==null) return done("unknown-form","سكريبتات صفحة الدخول غير مكتملة القراءة (عدد أو حجم أو رد غير ناجح)، فالأدلة ناقصة وما بعتنا أي بيانات بدل التخمين.");
                 ScriptEvidence ev=analyzeScripts(scripts,form);
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(user==null||user.isEmpty()||pass==null||pass.isEmpty())
@@ -246,7 +256,13 @@ public final class RouterCore {
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.hasPassword();
             String low=after.body.toLowerCase(Locale.ROOT);
-            boolean marker=(low.contains("logout")||after.body.contains("تسجيل الخروج")) && (low.contains("dsl")||low.contains("wan")||low.contains("wlan")); // start.ghtml path alone is not session proof
+            // Word boundaries: "want"/"unwanted" must not count as WAN, and
+            // scattered substrings are not session proof. Require a logout
+            // word plus two distinct structural words (DSL/WAN/WLAN).
+            boolean logoutWord=Pattern.compile("\\blogout\\b").matcher(low).find()||after.body.contains("تسجيل الخروج");
+            int structural=0;
+            for(String w:new String[]{"dsl","wan","wlan"}) if(Pattern.compile("\\b"+w+"\\b").matcher(low).find()) structural++;
+            boolean marker=logoutWord&&structural>=2;
             if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
             if(!loginAgain && marker) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
@@ -260,13 +276,17 @@ public final class RouterCore {
             while(inline.find()){ if(!inline.group(1).toLowerCase(Locale.ROOT).contains("src=")) all.append('\n').append(inline.group(2)); }
             Matcher src=Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(page.body);
             int count=0;
-            while(src.find()&&count<12){
-                String s=firstNonNull(src.group(1),src.group(2),src.group(3)); if(s==null)continue;
-                URI u=page.uri.resolve(decodeEntities(s.trim()));
-                if(!sameOrigin(base,u)) continue;
-                String name=safePath(u); name=name.substring(name.lastIndexOf('/')+1); if(!name.isEmpty())names.add(name);
-                try{ Resp r=request("GET",u,null,page.uri,false); if(r.code>=200&&r.code<300) all.append('\n').append(r.body); }catch(Exception ignored){}
+            while(src.find()){
                 count++;
+                if(count>12) return null; // more scripts than we can prove: fail closed, never silently skip evidence
+                String s=firstNonNull(src.group(1),src.group(2),src.group(3)); if(s==null||s.trim().isEmpty())return null;
+                URI u=page.uri.resolve(decodeEntities(s.trim()));
+                if(!sameOrigin(base,u)) return null; // external script could hold/conflict with the contract
+                String name=safePath(u); name=name.substring(name.lastIndexOf('/')+1); if(!name.isEmpty())names.add(name);
+                try{ Resp r=request("GET",u,null,page.uri,false);
+                    if(r.code<200||r.code>=300||r.truncated) return null;
+                    all.append('\n').append(r.body);
+                }catch(Exception e){ return null; }
             }
             if(!names.isEmpty()) steps.add("سكريبتات خارجية (أسماء فقط): "+String.join("، ",names)+".");
             return all.toString();
@@ -282,7 +302,9 @@ public final class RouterCore {
                     continue;
                 }
                 String v=f.value;
-                if(f.name.equals("Frm_Username")||f.name.equalsIgnoreCase("Username")||f.name.toLowerCase(Locale.ROOT).contains("user")){v=user;userDone=true;}
+                if(f.name.equals("Frm_Username")&&!f.type.equals("hidden")){v=user;userDone=true;}
+                // Hidden fields whose name merely contains "user" keep their
+                // page value; username is never sprayed into unknown fields.
                 else if(f.name.equals("FakePasPassword")){
                     if(ev.fakeValue==null) return null;
                     if(ev.fakeValue.equals("__PASSWORD__")) return null; v=ev.fakeValue.equals("__HASH__")?passwordValue:ev.fakeValue;
@@ -407,17 +429,17 @@ public final class RouterCore {
         // or .value="x". A .val() getter is not an assignment and is ignored.
         for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","IF_LogOff","_LuQUID_AccessDeviceRadio")){
             Set<String> vals=new LinkedHashSet<>();
-            Matcher m=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)\\s*\\.val\\(\\s*[\"']([^\"']*)[\"']\\s*\\)|(?:getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?"+Pattern.quote(name)+")\\s*\\.value\\s*=\\s*[\"']([^\"']*)[\"'])").matcher(s);
+            Matcher m=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)\\s*\\.val\\(\\s*[\"']([^\"']*)[\"']\\s*\\)|(?:getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?"+Pattern.quote(name)+")\\s*\\.value\\s*=(?!=)\\s*[\"']([^\"']*)[\"'])").matcher(s);
             while(m.find())vals.add(m.group(1)!=null?m.group(1):m.group(2));
             if(vals.size()==1)ev.assignments.put(name,vals.iterator().next());
         }
         if(form!=null&&form.has("action"))ev.assignments.remove("action");
         // FakePasPassword proof: same strict adjacency; collect all, conflict=null.
         Set<String> fakes=new LinkedHashSet<>();
-        Matcher fake=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?FakePasPassword[\"']\\s*\\)\\s*\\.val\\(\\s*([^)]*?)\\)|(?:getElementById\\(\\s*[\"']FakePasPassword[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?FakePasPassword)\\s*\\.value\\s*=\\s*([^;]+))").matcher(s);
+        Matcher fake=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?FakePasPassword[\"']\\s*\\)\\s*\\.val\\(\\s*([^)]*?)\\)|(?:getElementById\\(\\s*[\"']FakePasPassword[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?FakePasPassword)\\s*\\.value\\s*=(?!=)\\s*([^;]+))").matcher(s);
         while(fake.find()){
             String rhs=(fake.group(1)!=null?fake.group(1):fake.group(2)).trim();
-            if(rhs.isEmpty())continue; // .val() getter
+            if(rhs.isEmpty()||rhs.startsWith("="))continue; // .val() getter / == comparison is not assignment
             if(rhs.matches("[\"']\\s*[\"']"))fakes.add("");
             else if(rhs.matches("[\"'][*•]+[\"']"))fakes.add(rhs.substring(1,rhs.length()-1));
             else if(rhs.toLowerCase(Locale.ROOT).contains("sha256"))fakes.add("__HASH__");

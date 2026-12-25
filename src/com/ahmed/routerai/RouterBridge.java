@@ -35,6 +35,7 @@ public class RouterBridge {
     @JavascriptInterface public long cooldownMs(){ return RouterCore.cooldownRemainingMs(); }
     @JavascriptInterface public boolean saveExport(String payload){
         try{
+            payload=redactExport(payload);
             if(payload==null||payload.length()>1048576) return false;
             if(Build.VERSION.SDK_INT>=29){
                 ContentValues v=new ContentValues();
@@ -92,7 +93,44 @@ public class RouterBridge {
           } finally { CONNECT_GUARD.set(false); }
         }}).start();
     }
-    private static String esc(String s){return s==null?"":s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r"," ").replace("<","\\u003c").replace(">","\\u003e");}
+    // Full JSON string escaping: quotes, backslash, all control chars,
+    // and JS line separators. The previous version missed \t and other
+    // control characters, which could break/invalid the delivered JSON.
+    private static String esc(String s){
+        if(s==null)return "";
+        StringBuilder out=new StringBuilder(s.length()+16);
+        for(int i=0;i<s.length();i++){char c=s.charAt(i);
+            switch(c){
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '<': out.append("\\u003c"); break;
+                case '>': out.append("\\u003e"); break;
+                case '&': out.append("\\u0026"); break;
+                case '\u2028': out.append("\\u2028"); break;
+                case '\u2029': out.append("\\u2029"); break;
+                default:
+                    if(c<0x20) out.append(String.format("\\u%04x",(int)c));
+                    else out.append(c);
+            }
+        }
+        return out.toString();
+    }
+    // Defense in depth: JS already sanitizes, but native export never
+    // writes known secret patterns verbatim to Downloads.
+    static String redactExport(String payload){
+        if(payload==null)return null;
+        String out=payload;
+        out=out.replaceAll("(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,})","<redacted>");
+        out=out.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}","$1<redacted>");
+        out=out.replaceAll("(?i)(\"(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\"\\s*:\\s*\")[^\"]*(\")","$1<redacted>$2");
+        out=out.replaceAll("(?i)((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\\s*[:=]\\s*)\\S+","$1<redacted>");
+        return out;
+    }
     private void deliverStage(String stage,String message){
         final String js="window.__routerStage && window.__routerStage(\""+esc(stage)+"\",\""+esc(message)+"\");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
