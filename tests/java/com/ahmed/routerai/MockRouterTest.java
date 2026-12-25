@@ -127,6 +127,13 @@ public class MockRouterTest {
           if(pp.equals("/go"))return resp(500,"Logout WAN DSL");
           return resp(404,""); };
         RouterCore.resetGuardForTest(); check("N HTTP500 weak marker not success",!RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,n4).verdict.equals("login-ok"));
+        check("N stripComments regex quote",RouterCore.stripComments("var r=/\"/g; var u='/t/logintoken_lua.lua'; //x\nvar v=1;").contains("logintoken_lua"));
+        check("N analyze conflicting endpoints",RouterCore.analyzeScripts("var a='/a/logintoken_lua.lua';var b='/b/logintoken_lua.lua';",hf).tokenEndpoint==null);
+        check("N analyze val getter not assignment",!RouterCore.analyzeScripts("var x=$('#frashnum').val();",hf).assignments.containsKey("frashnum"));
+        check("N analyze fake getter ignored",RouterCore.analyzeScripts("var x=$('#FakePasPassword').val();$('#Frm_Password').val(sha256(p));",hf).fakeValue==null);
+        check("N analyze conflicting formula",RouterCore.analyzeScripts("sha256(Password+g_loginToken).toLowerCase();sha256(g_loginToken+Password).toUpperCase();",hf).formula==null);
+        check("N ajax root token rejected",RouterCore.parseXmlToken("<ajax_response_xml_root>12345678</ajax_response_xml_root>").isEmpty());
+        // start.ghtml alone, no form/marker => unknown, not success (via 307 case verdict already) 
         check("N cleartext gateway allowlist",RouterCore.connect("192.168.1.2","a","secret",null).verdict.equals("rejected"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
