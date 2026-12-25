@@ -89,6 +89,11 @@ check('2.2 two spacing vars',css.includes('--space-inner')&&css.includes('--spac
 check('2.2 home connect before demo numbers',js.indexOf('اربط راوترك')<js.indexOf('حالة النت الآن'));
 check('2.2 journey back cancel retry',js.includes('connBackBtn')&&js.includes('connCancelBtn')&&js.includes('connRetryBtn'));
 check('2.2 demo numbers smaller',css.includes('.demo-numbers .stat .v'));
+check('2.4 connect hero before stranger slot',js.indexOf('connect-hero')<js.indexOf('strangerSlot')&&js.indexOf('strangerSlot')<js.indexOf('حالة النت الآن'));
+check('2.4 stranger compact summary',html.includes('alert-compact')&&html.includes('strangerToggle')&&html.includes('aria-expanded="false"')&&html.includes('alert-chevron'));
+check('2.4 stranger details collapsed',html.includes('id="strangerDetails" class="alert-details hidden"'));
+check('2.4 stranger moved into slot',js.includes('slot.appendChild(alertEl)'));
+check('2.4 stranger toggle expands',js.includes('details.classList.toggle("hidden")')&&js.includes('aria-expanded'));
 console.log(`AdvancedUserTest: ${pass} passed, ${fail} failed`);
 notes.forEach(n=>console.log('FAIL',n));
 process.exit(fail?1:0);

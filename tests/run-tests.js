@@ -845,6 +845,10 @@ for (const [name, ok] of [
   ["UI home CTA to setup", js.includes('id="goSetupBtn"') && js.includes("ابدأ ربط الراوتر")],
   ["UI card primary button not sticky (no 360x740 overlap)",
     !/\.card\s*>\s*\.btn\.primary\s*\{[^}]*position\s*:\s*sticky/.test(css)],
+  ["UI stranger alert compact after connect hero",
+    html.includes("alert-compact") && html.includes('id="strangerToggle"') &&
+    js.indexOf("connect-hero") < js.indexOf("strangerSlot") &&
+    js.includes("slot.appendChild(alertEl)")],
   ["UI android back closes dialog/home", js.includes("window.__routerBack") &&
     mainActivity.includes("__routerBack")],
   ["UI cooldown re-applied on render", js.includes("function applyCooldown()") &&
