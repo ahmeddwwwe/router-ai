@@ -217,7 +217,7 @@ main{padding:var(--inner-gap) max(var(--page-margin),env(safe-area-inset-right))
   background:var(--card2);border:1px solid var(--border);border-radius:14px;
   padding:.75rem .375rem;text-align:center;min-width:0;
 }
-.stat .v{font-size:1.25rem;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.stat .v{font-size:clamp(.95rem,4.6vw,1.25rem);font-weight:700;line-height:1.35;overflow-wrap:anywhere;unicode-bidi:isolate}
 .stat .l{font-size:.75rem;color:var(--muted);overflow-wrap:anywhere}
 
 /* شريط الباقة: مسار 10px ومؤشر طرفي 12px، والنص الرقمي والشارة
@@ -240,8 +240,8 @@ main{padding:var(--inner-gap) max(var(--page-margin),env(safe-area-inset-right))
 /* ===== الشارات: لون + رمز + نص، أبدًا لون وحده ===== */
 .badge{
   display:inline-flex;align-items:center;gap:.375rem;vertical-align:middle;
-  padding:.1875rem .625rem;border-radius:99px;
-  font-size:.75rem;font-weight:700;line-height:1.5;overflow-wrap:anywhere;
+  padding:.1875rem .625rem;border-radius:99px;white-space:nowrap;
+  font-size:.75rem;font-weight:700;line-height:1.5;
   background:var(--badge-neutral-bg);color:var(--text);
 }
 .badge::before{
@@ -271,7 +271,7 @@ main{padding:var(--inner-gap) max(var(--page-margin),env(safe-area-inset-right))
 .btn.ghost{background:transparent;border-color:var(--border-strong);color:var(--text)}
 .btn.small{min-height:max(48px,3rem);padding:.375rem .875rem;font-size:.8125rem}
 .btn:active{opacity:.85}
-.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn:disabled{opacity:.78;cursor:not-allowed}
 /* الإجراء الأساسي المباشر في بطاقة يلتصق أسفل منطقة العرض فوق
    التنقل أثناء تمرير بطاقة طويلة؛ محصور ببطاقته فلا تتراكب أزرار
    بطاقات مختلفة، ويعود لمكانه الطبيعي عند نهاية البطاقة. */
@@ -562,3 +562,8 @@ p[role="status"].muted{
 .conn-stage{font-weight:700;margin:.75rem 0 .25rem;overflow-wrap:anywhere}
 .conn-details{margin-top:.5rem}.conn-details summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:700}
 @media (max-width:380px){.pass-row{flex-direction:column}.pass-row .btn{width:100%}}
+
+/* إنجليزي/أرقام داخل عربي: عزل اتجاه صريح حتى لا تتبعثر الوحدات والعناوين */
+bdi{unicode-bidi:isolate}
+.row.between>h2{min-width:0}
+.card>.btn.primary{margin-top:4px}

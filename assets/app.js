@@ -881,7 +881,7 @@ if (typeof document !== "undefined") {
         <div class="grid3">
           <div class="stat"><div class="v" id="liveDown">${formatMbps(live.down)}</div><div class="l">تحميل لحظي</div></div>
           <div class="stat"><div class="v" id="liveUp">${formatMbps(live.up)}</div><div class="l">رفع لحظي</div></div>
-          <div class="stat"><div class="v" id="liveSignal">${Math.round(live.signal)}%</div><div class="l">جودة الإشارة</div></div>
+          <div class="stat"><div class="v num" dir="ltr" id="liveSignal">${Math.round(live.signal)}%</div><div class="l">جودة الإشارة</div></div>
         </div>
         <div class="kv"><span>سرعة الربط</span><strong>72 ميجا (توضيحي)</strong></div>
         <div class="kv"><span>الخط الأرضي DSL</span><strong>متصل — تجريبي</strong></div>
@@ -904,10 +904,16 @@ if (typeof document !== "undefined") {
         <div class="row between"><h2>الباقة</h2>${alertBadge}</div>
         ${q.ok ? `<div class="big">${formatGB(q.remainingGB)} <span class="muted" style="font-size:15px">متبقية من ${formatGB(q.totalGB)}</span></div>
         <div class="bar" role="progressbar" aria-label="نسبة استهلاك الباقة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clamp(q.percentUsed, 0, 100))}"><i style="width:${clamp(q.percentUsed, 0, 100)}%"></i></div>
-        <p class="muted">استهلكت ${formatGB(q.usedGB)} (${q.percentUsed}%) — متوسطك اليومي ${formatGB(q.avgDailyGB)}،
+        <p class="muted">استهلكت ${formatGB(q.usedGB)} (<bdi dir="ltr">${q.percentUsed}%</bdi>) — متوسطك اليومي ${formatGB(q.avgDailyGB)}،
         ${q.daysUntilEmpty == null ? "ولا استهلاك يذكر حاليًا" : "وتكفي حوالي " + q.daysUntilEmpty + " يوم"}،
         والتجديد بعد ${q.daysLeftInCycle} يوم.${q.dailyDataValid ? "" : " تنبيه: بيانات الاستهلاك اليومي غير سليمة، فمش هنوعد إنها هتكفي."}</p>`
         : `<p class="muted">${esc(q.error)} — صححها من شاشة الباقة.</p>`}
+      </div>
+      <div class="card">
+        <h2>ربط راوترك الحقيقي</h2>
+        <p class="muted">الأرقام اللي فوق تجريبية. عشان تدخل على راوترك فعلًا: افتح الإعداد،
+        اكتشف عنوان الراوتر أو اكتبه، وحط اسم المستخدم وكلمة مرور الإعدادات من الملصق — مش كلمة مرور الواي فاي.</p>
+        <button class="btn primary" id="goSetupBtn" style="width:100%">ابدأ ربط الراوتر</button>
       </div>
       <div class="card">
         <h2>أوضاع سريعة</h2>
@@ -922,6 +928,13 @@ if (typeof document !== "undefined") {
         </div>
         ${state.mode !== "normal" ? '<button class="btn ghost" id="modeOff" style="margin-top:12px;width:100%">إلغاء الوضع والرجوع للعادي</button>' : ""}
       </div>`;
+    const goSetup = $("#goSetupBtn");
+    if (goSetup) goSetup.onclick = () => {
+      selectScreen("more");
+      const card = $("#setupCard");
+      if (card) card.scrollIntoView({ block: "start" });
+      const ip = $("#routerIp"); if (ip) ip.focus({ preventScroll: true });
+    };
     $$("[data-mode]").forEach((b) => b.onclick = () => setMode(b.dataset.mode));
     const off = $("#modeOff"); if (off) off.onclick = () => setMode("normal");
     $$("[data-exceed-limit]").forEach((b) => b.onclick = () => {
@@ -1103,7 +1116,7 @@ if (typeof document !== "undefined") {
         ${q.ok ? `<div class="big">${formatGB(q.remainingGB)} <span class="muted" style="font-size:15px">متبقية</span></div>
         <div class="bar" role="progressbar" aria-label="نسبة استهلاك الباقة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clamp(q.percentUsed, 0, 100))}"><i style="width:${clamp(q.percentUsed, 0, 100)}%"></i></div>
         <div class="kv"><span>إجمالي الباقة</span><strong>${formatGB(q.totalGB)}</strong></div>
-        <div class="kv"><span>المستهلك</span><strong>${formatGB(q.usedGB)} (${q.percentUsed}%)</strong></div>
+        <div class="kv"><span>المستهلك</span><strong>${formatGB(q.usedGB)} (<bdi dir="ltr">${q.percentUsed}%</bdi>)</strong></div>
         <div class="kv"><span>المتوسط اليومي</span><strong>${formatGB(q.avgDailyGB)}</strong></div>
         <div class="kv"><span>تكفي حوالي</span><strong>${q.daysUntilEmpty == null ? "—" : q.daysUntilEmpty + " يوم"}</strong></div>
         <div class="kv"><span>التجديد بعد</span><strong>${q.daysLeftInCycle} يوم</strong></div>
@@ -1195,7 +1208,7 @@ if (typeof document !== "undefined") {
     const secondary = state.devices.find((d) => d.id === "d4") || state.devices[0];
     $("#screen-assistant").innerHTML = `
       <div class="card">
-        <h2>المساعد الذكي</h2>
+        <h2>المساعد — قواعد محلية</h2>
         <p class="muted">${p.provider === "local"
           ? "شغال دلوقتي بقواعد محلية داخل التطبيق (تجريبي). الاتصال الحقيقي بنموذج ذكاء اصطناعي يحتاج مفتاح API بتاعك من شاشة المزيد ← مفاتيح الذكاء الاصطناعي (للجلسة فقط، مش بيتحفظ)، ومفيش أي بيانات بتتبعت بره في النسخة دي."
           : "مفتاح " + esc(p.provider) + " موجود في ذاكرة الجلسة فقط وهيختفي عند إغلاق التطبيق. النسخة التجريبية لا ترسل طلبات خارجية بعد؛ الردود الحالية من القواعد المحلية."}</p>
@@ -1364,7 +1377,7 @@ if (typeof document !== "undefined") {
     $("#screen-more").innerHTML = `
       <div class="card" id="setupCard">
         <h2>ربط الراوتر والإعداد التجريبي</h2>
-        <p class="muted">شكل راوترك مطابق غالبًا لـ <strong>ZTE ZXHN H168N</strong> بتاع WE، وده ترجيح من الشكل مش تأكيد.
+        <p class="muted">شكل راوترك مطابق غالبًا لـ <strong><bdi dir="ltr">ZTE ZXHN H168N</bdi></strong> بتاع <bdi dir="ltr">WE</bdi>، وده ترجيح من الشكل مش تأكيد.
         أكّد الموديل من الملصق اللي على ضهر الجهاز قبل أي ربط حقيقي.</p>
         <div class="demo-login-notice" role="note" aria-label="تنبيه: الفرق بين الحفظ التجريبي والربط الحقيقي">
           <strong>⚠ عندك اختيارين:</strong>
@@ -1401,7 +1414,7 @@ if (typeof document !== "undefined") {
         <input id="ssid" maxlength="32" value="${esc(state.wifi.ssid)}">
         <label for="wifiPass">باسورد جديد (اتركه فاضي لو مش هتغير؛ 8 حروف على الأقل، ولا يُحفظ)</label>
         <input id="wifiPass" type="password" autocomplete="new-password" placeholder="••••••••">
-        <label for="wifiPower">قوة الإشارة: <span id="wifiPowerVal">${state.wifi.signalPower}%</span></label>
+        <label for="wifiPower">قوة الإشارة: <span id="wifiPowerVal" dir="ltr">${state.wifi.signalPower}%</span></label>
         <input id="wifiPower" type="range" min="10" max="100" step="5" value="${state.wifi.signalPower}"
           aria-label="قوة إشارة الواي فاي بالنسبة المئوية">
         <button class="btn primary" id="wifiSave" style="margin-top:12px;width:100%">حفظ إعدادات الواي فاي</button>
@@ -1485,14 +1498,16 @@ if (typeof document !== "undefined") {
 
       <div class="card">
         <h2>قدرات الراوتر المتوقعة</h2>
-        <p class="muted">للمحول المستهدف ZTE H168N (غير مؤكد). «متوقع» لا يعني مثبتًا على جهازك؛ التأكيد بعد قراءة الملصق والاتصال الفعلي.</p>
+        <p class="muted">للمحول المستهدف <bdi dir="ltr">ZTE H168N</bdi> (غير مؤكد). «متوقع» لا يعني مثبتًا على جهازك؛ التأكيد بعد قراءة الملصق والاتصال الفعلي.</p>
         ${CAPABILITIES.map((c) => `<div class="kv"><span>${esc(c.label)}</span>${capBadge(c.status)}</div>`).join("")}
         <div class="row" style="margin-top:14px">
           <button class="btn" id="backupBtn">تصدير نسخة احتياطية JSON</button>
           <button class="btn danger" id="rebootBtn">إعادة تشغيل</button>
           <button class="btn danger" id="factoryBtn">ضبط المصنع</button>
         </div>
-        <p class="muted">التصدير ملف JSON فعلي بإعدادات التجربة، من غير أي مفاتيح أو كلمات مرور.</p>
+        <p class="muted">التصدير ملف <bdi dir="ltr">JSON</bdi> فعلي بإعدادات التجربة، من غير أي مفاتيح أو كلمات مرور.</p>
+        ${window.RouterNative && RouterNative.canExport && !RouterNative.canExport()
+          ? '<p class="muted" role="note">التصدير لملف في «التنزيلات» محتاج أندرويد 10 أو أحدث؛ على نسختك الإعدادات محفوظة جوه التطبيق بس.</p>' : ""}
       </div>
 
       <div class="card">
@@ -1558,6 +1573,15 @@ if (typeof document !== "undefined") {
       const r = $("#connResult");
       let gw = "";
       try { gw = window.RouterNative ? RouterNative.gateway() : ""; } catch (e) { gw = ""; }
+      if (gw && isValidIp(gw) && window.RouterNative && RouterNative.isAllowedGateway &&
+          !RouterNative.isAllowedGateway(gw)) {
+        r.textContent = "بوابة الشبكة الحالية " + gw + " مش من العناوين اللي التطبيق بيسمح لها بـHTTP، فما حطيناهاش في الخانة.";
+        await showNoticeDialog("عنوان الشبكة مش مدعوم في التطبيق",
+          "بوابة شبكتك الحالية هي " + gw + ".\n\n" +
+          "التطبيق بيسمح بـHTTP لعناوين بوابات معروفة بس (زي 192.168.1.1)، وده قيد أمني مقصود ومش بيتغير من جوه التطبيق.\n\n" +
+          "الخطوة الجاية: لو راوترك على عنوان تاني معروف اكتبه يدويًا، ولو هو ده عنوانه فعلًا فمحتاج إصدار جديد يضيفه بعد مراجعة. ما اتبعتش أي بيانات.");
+        return;
+      }
       if (gw && isValidIp(gw)) {
         $("#routerIp").value = gw;
         r.textContent = "لقينا عنوان بوابة الشبكة الحالية: " + gw + " وحطيناه في خانة عنوان الراوتر. ده غالبًا راوترك لو إنت على واي فاي البيت.";
@@ -1580,12 +1604,12 @@ if (typeof document !== "undefined") {
       const steps = (res && res.steps) || [];
       const detail = (res && res.detail) || "";
       const titles = {
-        "login-ok": "الربط نجح ظاهريًا ✓",
+        "login-ok": "الدخول نجح ✓",
         "login-failed": "الدخول ما نجحش",
         "unreachable": "ما وصلناش للراوتر",
         "no-login-form": "وصلنا لجهاز، لكن الدخول مش متاح برمجيًا",
         "need-credentials": "محتاجين بيانات الدخول",
-        "rejected": "رفضنا المحاولة حماية لبياناتك",
+        "rejected": "ما كملناش المحاولة — وده لحمايتك",
         "error": "حصل خطأ أثناء المحاولة",
         "unknown-form": "صفحة الدخول مش مطابقة للصيغة المثبتة",
         "unknown-session": "النتيجة غير مؤكدة",
@@ -1597,17 +1621,25 @@ if (typeof document !== "undefined") {
       const st = $("#connStage"); if (st) st.textContent = "المرحلة: خلصت المحاولة";
       logAction("محاولة ربط حقيقي: " + ((res && res.verdict) || "غير معروف"));
       await showNoticeDialog(titles[res && res.verdict] || "نتيجة محاولة الربط",
-        steps.map((x) => "• " + x).join("\n") + (detail ? "\n\n" + detail : ""));
-      const btn = $("#realConnBtn");
-      let cool = 0; try { cool = window.RouterNative && RouterNative.cooldownMs ? RouterNative.cooldownMs() : 0; } catch (e) {}
-      if (btn && cool > 0) {
-        btn.disabled = true;
-        const tick = () => { let left = 0; try { left = RouterNative.cooldownMs(); } catch (e) {}
-          if (left <= 0) { btn.disabled = false; btn.textContent = "محاولة ربط حقيقي بالراوتر"; }
-          else { btn.textContent = "استنى " + Math.ceil(left / 1000) + " ثانية"; setTimeout(tick, 1000); } };
-        tick();
-      } else if (btn) { btn.disabled = false; btn.textContent = "محاولة ربط حقيقي بالراوتر"; }
+        (detail ? detail + "\n\n" : "") +
+        (steps.length ? "اللي حصل بالترتيب:\n" + steps.map((x) => "• " + x).join("\n") : ""));
+      applyCooldown();
     };
+    // Cooldown survives navigation/re-render: re-apply on every bind, so
+    // leaving and returning never shows an enabled button too early.
+    function applyCooldown() {
+      const btn = $("#realConnBtn"); if (!btn) return;
+      let cool = 0; try { cool = window.RouterNative && RouterNative.cooldownMs ? RouterNative.cooldownMs() : 0; } catch (e) {}
+      if (cool > 0) {
+        btn.disabled = true;
+        btn.textContent = "استنى " + Math.ceil(cool / 1000) + " ثانية قبل محاولة جديدة";
+        setTimeout(applyCooldown, 1000);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "محاولة ربط حقيقي بالراوتر";
+      }
+    }
+    applyCooldown();
     $("#realConnBtn").onclick = async () => {
       const ip = $("#routerIp").value.trim();
       const user = $("#routerUser").value;
@@ -1619,14 +1651,32 @@ if (typeof document !== "undefined") {
           "اكتب عنوان الراوتر المحلي زي 192.168.1.1. جرّب زرار «اكتشاف عنوان الراوتر» لو مش متأكد.");
         $("#routerIp").focus(); return;
       }
+      if (window.RouterNative && RouterNative.isAllowedGateway &&
+          !RouterNative.isAllowedGateway(ip)) {
+        r.textContent = "ما حصلش اتصال: العنوان " + ip + " مش من عناوين البوابات المسموحة في التطبيق.";
+        await showNoticeDialog("العنوان ده مش مدعوم في التطبيق",
+          "التطبيق بيسمح بـHTTP لعناوين بوابات معروفة بس (زي 192.168.1.1)، وده قيد أمني مقصود ومش بيتغير من جوه التطبيق.\n\n" +
+          "الخطوة الجاية: جرّب «اكتشاف عنوان الراوتر» وانت على واي فاي البيت؛ لو راوترك فعلًا على " + ip +
+          " فمحتاج إصدار جديد يضيفه بعد مراجعة. ما اتبعتش أي بيانات.");
+        $("#routerIp").focus(); return;
+      }
+      if (!user.trim() || !pass) {
+        r.textContent = "ما حصلش اتصال: اسم المستخدم أو كلمة المرور فاضية.";
+        await showNoticeDialog("محتاجين بيانات الدخول الأول",
+          "اكتب اسم مستخدم وكلمة مرور إعدادات الراوتر من الملصق اللي على ضهر الجهاز — مش كلمة مرور الواي فاي.\n\n" +
+          "كلمة المرور للجلسة دي بس: بتروح للراوتر نفسه ومش بتتحفظ.");
+        $(!user.trim() ? "#routerUser" : "#routerPass").focus(); return;
+      }
       const ok = await confirmAction("محاولة ربط حقيقي؟",
         "هنتصل بصفحة الراوتر على " + ip + " من شبكتك المحلية، وهنبعت اسم المستخدم وكلمة المرور للراوتر نفسه بس.\n\n" +
-        "كلمة المرور مش هتتحفظ ومش هتتبعت لأي خادم خارجي، ومش هنغيّر أي إعداد في الراوتر. دي قراءة حالة ومحاولة دخول بس.");
+        (state.router.modelConfirmed ? "" :
+          "تنبيه: لسه ما أكدتش الموديل من ملصق الجهاز. لو مش متأكد إن العنوان ده راوترك، إلغاء واتأكد من الملصق الأول.\n\n") +
+        "كلمة المرور مش هتتحفظ ومش هتتبعت لأي خادم خارجي، ومش هنغيّر أي إعداد في الراوتر. دي محاولة دخول واحدة وقراءة حالة بس، ولو اتبعتت ما ينفعش نلغيها في النص.");
       if (!ok) { r.textContent = "اتلغت محاولة الربط قبل ما تبدأ، وما اتبعتش أي بيانات."; return; }
       state.router.ip = ip; state.router.username = user; save();
       const btn = $("#realConnBtn");
-      btn.disabled = true; btn.textContent = "جاري محاولة الربط…";
-      r.textContent = "جاري محاولة الاتصال بالراوتر على " + ip + " …";
+      btn.disabled = true; btn.textContent = "جاري محاولة الربط… استنى النتيجة";
+      r.textContent = "جاري محاولة الاتصال بالراوتر على " + ip + " … ما تقفلش التطبيق؛ لو اتبعت الدخول ما ينفعش نلغيه، والنتيجة هتظهر هنا.";
       if (!window.RouterNative) {
         btn.disabled = false; btn.textContent = "محاولة ربط حقيقي بالراوتر";
         r.textContent = "الربط الحقيقي متاح من تطبيق أندرويد بس، مش من المتصفح.";
@@ -1786,7 +1836,13 @@ if (typeof document !== "undefined") {
       $("#secResult").innerHTML = '<ul class="log">' + issues.map((i) => "<li>" + esc(i) + "</li>").join("") + "</ul>";
       logAction("فحص أمان تجريبي");
     };
-    $("#backupBtn").onclick = () => {
+    $("#backupBtn").onclick = async () => {
+      if (window.RouterNative && RouterNative.canExport && !RouterNative.canExport()) {
+        await showNoticeDialog("التصدير غير متاح على النسخة دي",
+          "تصدير الملف لـ«التنزيلات» محتاج أندرويد 10 أو أحدث.\n\n" +
+          "على نسختك الإعدادات محفوظة جوه التطبيق بس، ومفيش حاجة اتصدّرت.");
+        return;
+      }
       /* Real JSON export of the sanitized, secret-free state. */
       const payload = JSON.stringify({
         app: "router-ai-demo", exportedAt: new Date().toISOString(),
@@ -1857,7 +1913,9 @@ if (typeof document !== "undefined") {
       renderHome(); renderDevices(); renderQuota(); renderAssistant(); renderMore();
     });
   }
+  let currentScreen = "home";
   function selectScreen(name) {
+    currentScreen = name;
     $$(".bottomnav button").forEach((x) => {
       const active = x.dataset.screen === name;
       x.classList.toggle("active", active);
@@ -1869,6 +1927,13 @@ if (typeof document !== "undefined") {
   $$(".bottomnav button").forEach((b) => {
     b.onclick = () => { selectScreen(b.dataset.screen); window.scrollTo(0, 0); };
   });
+  /* Android back: close an open dialog first (cancelling it), then return
+     home; report false only on home with no dialog, so the app can exit. */
+  window.__routerBack = () => {
+    if (!$("#modal").classList.contains("hidden")) { closeModal(false); return true; }
+    if (currentScreen !== "home") { selectScreen("home"); window.scrollTo(0, 0); return true; }
+    return false;
+  };
   function applyTheme() {
     document.body.classList.toggle("light", state.theme === "light");
     const btn = $("#themeBtn");
