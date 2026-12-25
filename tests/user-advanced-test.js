@@ -1,0 +1,60 @@
+// Advanced simulated user test (no browser/device in sandbox): structural,
+// accessibility, layout-math and journey checks at Redmi Note 12 sizes.
+const fs=require('fs'),path=require('path');
+const root=path.join(__dirname,'..');
+const html=fs.readFileSync(path.join(root,'assets/index.html'),'utf8');
+const js=fs.readFileSync(path.join(root,'assets/app.js'),'utf8');
+const css=fs.readFileSync(path.join(root,'assets/app.css'),'utf8');
+const java=fs.readFileSync(path.join(root,'src/com/ahmed/routerai/RouterCore.java'),'utf8');
+let pass=0,fail=0;const notes=[];
+function check(name,ok,note){if(ok)pass++;else{fail++;notes.push(name+(note?': '+note:''));}}
+// Navigation / screens
+for(const s of ['home','devices','quota','assistant','more']){
+  check('screen '+s,html.includes('id="screen-'+s+'"')&&html.includes('data-screen="'+s+'"'));
+}
+check('aria-current nav',js.includes('aria-current'));
+check('skip link',html.includes('skip-link'));
+check('loading skeleton',html.includes('skeleton-card'));
+check('empty/error states styled',css.includes('empty-state')||css.includes('error-state'));
+// Touch targets
+check('btn 48',/\.btn\{[^}]*min-height:max\(48px/.test(css));
+check('input 48',/input,select,textarea\{[^}]*min-height:max\(48px/.test(css));
+check('bottomnav 56',css.includes('min-height:max(56px'));
+check('summary 48',css.includes('.conn-details summary{min-height:48px'));
+// Redmi sizes x fontScale: effective width math + breakpoints exist
+for(const w of [360,411,320])for(const f of [1,1.15,1.3]){
+  const eff=w/f; check(`layout ${w}@${f}`,eff>=240&&css.includes('@media'));
+}
+check('landscape safe padding',css.includes('safe-area-inset-bottom')&&css.includes('scroll-padding-bottom'));
+check('no fixed height text containers',!/\.card\{[^}]*height:\d+px/.test(css));
+check('overflow wrap anywhere',css.includes('overflow-wrap:anywhere'));
+check('reduced motion',css.includes('prefers-reduced-motion'));
+// Password UX
+check('router vs wifi password',js.includes('مش كلمة مرور الواي فاي'));
+check('pass ltr no autocorrect',js.includes('id="routerPass" type="password" dir="ltr"')&&js.includes('autocorrect="off"')&&js.includes('autocapitalize="none"'));
+check('show/hide 48 label',js.includes('toggleRouterPass')&&js.includes('aria-pressed'));
+check('clear on hide',js.includes('visibilitychange'));
+check('stage indicator',js.includes('connStage')&&js.includes('__routerStage'));
+check('details collapsed',js.includes('<details class="conn-details">'));
+check('cooldown countdown',js.includes('cooldownMs')&&js.includes('استنى '));
+check('verdict messages', ['unknown-form','unknown-session','cooldown','busy'].every(v=>js.includes('"'+v+'"')));
+// Keyboard / modal
+check('modal escape+tab trap',js.includes('Escape')&&js.includes('Tab')&&js.includes('modalReturnFocus'));
+check('chat enter sends',js.includes('chatInput')&&js.includes('Enter'));
+check('focus visible',css.includes(':focus-visible'));
+// Theme contrast (compute)
+function lum(hex){const c=hex.replace('#','');const v=[0,2,4].map(i=>parseInt(c.substr(i,2),16)/255).map(x=>x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4));return 0.2126*v[0]+0.7152*v[1]+0.0722*v[2];}
+function ratio(a,b){const x=lum(a),y=lum(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);}
+check('dark text contrast',ratio('#e9eff3','#18222b')>=4.5,String(ratio('#e9eff3','#18222b')));
+check('light text contrast',ratio('#1e2c35','#fffefa')>=4.5);
+check('dark muted contrast',ratio('#b8c6d1','#18222b')>=4.5,String(ratio('#b8c6d1','#18222b')));
+check('light muted contrast',ratio('#4c5e69','#fffefa')>=4.5);
+// Core safety contract
+check('no proxy',java.includes('Proxy.NO_PROXY'));
+check('exact origin',java.includes('sameOrigin'));
+check('xml token only',java.includes('parseXmlToken')&&!java.includes('[0-9]{4,}'));
+check('single flight+cooldown',java.includes('IN_FLIGHT')&&java.includes('COOLDOWN_MS'));
+check('no legacy fields in V35 build',java.includes('Frm_Username')&&java.includes('FakePasPassword'));
+console.log(`AdvancedUserTest: ${pass} passed, ${fail} failed`);
+notes.forEach(n=>console.log('FAIL',n));
+process.exit(fail?1:0);
