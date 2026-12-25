@@ -55,7 +55,7 @@
      مؤشر الباقة 350ms مرة عند تغير قيمته. بلا blur أو ظل ديناميكي. */
   --motion-fast:120ms; --motion:200ms; --motion-bar:350ms;
   /* أسماء قديمة محفوظة توافقًا مع أي أنماط مضمّنة في app.js */
-  --navy:#173a35; --navy2:#202d38; --orange:#a85f00; /* كهرماني هادئ، أبيض فوقه ≥4.5 */
+  --navy:#173a35; --navy2:#202d38; --amber:#a85f00; /* كهرماني هادئ، أبيض فوقه ≥4.5 */
   --shadow:none;
 }
 body.light{
@@ -605,3 +605,12 @@ bdi{unicode-bidi:isolate}
 .alert-details{padding:0 .75rem .75rem}
 .alert-details p{margin:0 0 .5rem}
 @media (max-width:379px),(max-width:23.6875rem){.alert-compact{flex-direction:column}.alert-details .row{flex-direction:row}.alert-details .row>.btn{flex:1;width:auto}}
+
+.diag-fail{margin-top:14px;padding:16px;border:2px solid var(--danger,#c0392b);border-radius:16px;display:grid;gap:10px}
+.diag-fail.hidden{display:none}
+.diag-fail .btn{min-height:48px}
+
+.demo-chip{display:flex;gap:8px;align-items:center;min-height:48px;margin:8px 16px;padding:8px 14px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text)}
+.status-line{display:flex;gap:10px;align-items:center;font-weight:700}
+.status-dot{width:12px;height:12px;border-radius:50%;background:var(--warn,#e17103);flex:none}
+.status-dot.ok{background:var(--ok,#1a9e6b)}

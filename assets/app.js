@@ -658,6 +658,37 @@ function redactSecrets(text) {
     .replace(/("(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)"\s*:\s*")[^"]*(")/gi, "$1<redacted>$2")
     .replace(/((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\s*[:=]\s*)\S+/gi, "$1<redacted>");
 }
+
+/* Diagnostic report: names/steps/verdict only. Every string passes the
+   same redaction as backup export, plus URL-query and hash stripping. */
+function stripDiagnosticSecrets(text) {
+  return redactSecrets(text)
+    .replace(/(https?:\/\/[^\s"'?]+)\?[^\s"']*/gi, "$1")
+    .replace(/\b[0-9a-f]{64}\b/gi, "<redacted-hash>")
+    .replace(/((?:cookie|session(?:id)?|_sessiontoken)\s*[:=]\s*)\S+/gi, "$1<redacted>");
+}
+function buildDiagnosticReport(attempt, meta) {
+  const a = attempt || {}, m = meta || {};
+  const clean = (v) => stripDiagnosticSecrets(v == null ? "" : v).slice(0, 2000);
+  const steps = (Array.isArray(a.steps) ? a.steps : []).map((s) =>
+    typeof s === "string" ? { at: null, message: clean(s) }
+      : { at: s.at || null, stage: clean(s.stage || ""), message: clean(s.message || "") });
+  const verdict = clean(a.verdict || "no-attempt-yet");
+  const detail = clean(a.detail || "");
+  const knownFields = ["Frm_Username","Frm_Password","FakePasPassword","Username","Password","action","_sessionTOKEN","IF_LogOff"];
+  const hay = steps.map((s) => s.message).join(" ") + " " + detail;
+  const fieldNames = knownFields.filter((f) => hay.includes(f));
+  const failedChecks = verdict === "login-ok" ? [] :
+    [{ check: verdict, reason: detail || (steps.length ? steps[steps.length-1].message : "لا محاولة بعد") }];
+  return {
+    report: "router-ai-diagnostic", generatedAt: new Date().toISOString(),
+    app: { version: clean(m.appVersion || "unknown"), build: clean(m.build || "unknown") },
+    device: { androidSdk: m.androidSdk || null, model: clean(m.deviceModel || "unknown") },
+    attempt: { startedAt: a.startedAt || null, finishedAt: a.finishedAt || null,
+      verdict, detail, steps, failedChecks, fieldNames },
+    note: "لا كلمة مرور ولا توكن ولا هاش ولا كوكي ولا رابط بباراميترات في هذا التقرير"
+  };
+}
 function serializeState(state) {
   const clean = sanitizeState(state);
   clean.chat = [];
@@ -697,7 +728,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateQuotaInput, validateDeviceQuotaInput, pickProvider, strangerDecision,
     diagnoseSlow, formatGB, formatMbps, CAPABILITIES, clamp, isNum,
     defaultState, sanitizeState, parseSavedState, serializeState,
-    generateDemoPassword, redactSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
+    generateDemoPassword, redactSecrets, buildDiagnosticReport, stripDiagnosticSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
   };
 }
 
@@ -711,7 +742,7 @@ if (typeof document !== "undefined") {
   const STORAGE_KEY = "routerai-state-v1";
 
   /* Session-only secrets: never in state, never persisted. */
-  const sessionKeys = { gemini: "", groq: "", openrouter: "", cloudflare: "" };
+  const sessionKeys = {}; window.__realSession = false;
   let guestSessionPassword = "";
   let guestExpiresAt = null;
   let pendingCommand = null;
@@ -875,29 +906,15 @@ if (typeof document !== "undefined") {
     $("#screen-home").innerHTML = `
       <div class="card connect-hero">
         <h2>اربط راوترك</h2>
-        <div class="conn-status"><span class="badge warn">مش مربوط حقيقي لسه</span>
-          <span class="muted">الحالة الحالية: وضع Demo من غير اتصال بالراوتر.</span></div>
+        <p class="status-line"><span class="status-dot ${window.__realSession ? "ok" : "warn"}" aria-hidden="true"></span>
+          ${window.__realSession ? "مربوط بجلسة حقيقية." : "مش مربوط حقيقي لسه."}</p>
+        <details class="conn-details"><summary>تفاصيل الحالة</summary>
+          <p class="muted">${window.__realSession ? "الدخول نجح؛ القيم اللي الراوتر ما أثبتهاش هتظهر «غير متاح»." : "وضع تجريبي واحد: الأرقام مش قياس من راوتر."}</p></details>
         <p class="muted">الخطوات: عنوان الراوتر، بيانات الملصق، محاولة واحدة، وبعدها النتيجة. كلمة المرور للجلسة بس ومش بتتحفظ.</p>
         <button class="btn primary" id="goSetupBtn">ابدأ ربط الراوتر</button>
       </div>
       <div id="strangerSlot"></div>
       ${recoveredNote ? `<div class="card"><p class="muted" role="status">${esc(recoveredNote)}</p></div>` : ""}
-      <div class="card demo-numbers">
-        <div class="row between"><h2>حالة النت الآن</h2>
-          <span class="badge ok">متصل — تجريبي</span></div>
-        <p class="muted"><span class="badge info">أرقام توضيحية</span> كل أرقام الشاشة دي للتجربة، مش قياس من راوتر حقيقي.</p>
-        <div class="grid3">
-          <div class="stat"><div class="v" id="liveDown">${formatMbps(live.down)}</div><div class="l">تحميل لحظي</div></div>
-          <div class="stat"><div class="v" id="liveUp">${formatMbps(live.up)}</div><div class="l">رفع لحظي</div></div>
-          <div class="stat"><div class="v num" dir="ltr" id="liveSignal">${Math.round(live.signal)}%</div><div class="l">جودة الإشارة</div></div>
-        </div>
-        <div class="kv"><span>سرعة الربط</span><strong>72 ميجا (توضيحي)</strong></div>
-        <div class="kv"><span>الخط الأرضي DSL</span><strong>متصل — تجريبي</strong></div>
-        <div class="kv"><span>أجهزة متصلة</span><strong>${connectedDevices().length}</strong></div>
-        <div class="kv"><span>الوضع الحالي</span><strong>${esc(MODES[state.mode].label)}</strong></div>
-        ${state.mode === "game" && primary ? `<div class="kv"><span>أولوية اللعب</span><strong>${esc(primary.name)}</strong></div>` : ""}
-        ${MODES[state.mode].factor < 1 ? `<div class="kv"><span>أثر الوضع</span><strong>سرعات الأجهزة × ${MODES[state.mode].factor}${MODES[state.mode].capMbps ? " وبحد أقصى " + MODES[state.mode].capMbps + " ميجا" : ""}</strong></div>` : ""}
-      </div>
       ${activeNow.length ? `<div class="card"><h2>مواعيد نشطة الآن</h2>
         ${activeNow.map((s) => `<div class="kv"><span>${esc(s.label)} — ${esc(deviceName(s.target))}
           <span class="badge warn">نشط الآن</span></span><span class="muted">لحد ${fmtMin(s.endMin)}</span></div>`).join("")}
@@ -905,17 +922,13 @@ if (typeof document !== "undefined") {
       ${exceeded.length ? `<div class="card"><h2>تجاوز حد الاستهلاك</h2>
         ${exceeded.map((d) => `<div class="kv"><span>${esc(d.name)} استهلك ${formatGB(d.usedGB)} من حد ${formatGB(d.quotaGB)}
           <span class="badge bad">تجاوز الحد</span></span>
-          <span class="row"><button class="btn small" data-exceed-limit="${esc(d.id)}">تخفيض لـ1 ميجا</button>
-          <button class="btn small danger" data-exceed-block="${esc(d.id)}">حظر</button></span></div>`).join("")}
+          <span class="row"><button class="btn small" data-exceed-limit="${esc(d.id)}">تخفيض لـ1 ميجا</button></span></div>`).join("")}
         <p class="muted">اختار إجراء لكل جهاز؛ مفيش حظر تلقائي من غير قرارك.</p></div>` : ""}
-      <div class="card demo-numbers">
-        <div class="row between"><h2>الباقة <span class="badge info">Demo</span></h2>${alertBadge}</div>
-        ${q.ok ? `<div class="big">${formatGB(q.remainingGB)} <span class="muted" style="font-size:15px">متبقية من ${formatGB(q.totalGB)}</span></div>
-        <div class="bar" role="progressbar" aria-label="نسبة استهلاك الباقة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clamp(q.percentUsed, 0, 100))}"><i style="width:${clamp(q.percentUsed, 0, 100)}%"></i></div>
-        <p class="muted">استهلكت ${formatGB(q.usedGB)} (<bdi dir="ltr">${q.percentUsed}%</bdi>) — متوسطك اليومي ${formatGB(q.avgDailyGB)}،
-        ${q.daysUntilEmpty == null ? "ولا استهلاك يذكر حاليًا" : "وتكفي حوالي " + q.daysUntilEmpty + " يوم"}،
-        والتجديد بعد ${q.daysLeftInCycle} يوم.${q.dailyDataValid ? "" : " تنبيه: بيانات الاستهلاك اليومي غير سليمة، فمش هنوعد إنها هتكفي."}</p>`
-        : `<p class="muted">${esc(q.error)} — صححها من شاشة الباقة.</p>`}
+      <div class="card">
+        <div class="row between"><h2>باقة WE</h2></div>
+        ${state.quota.manualRemainingGB != null
+          ? `<div class="big">${formatGB(state.quota.manualRemainingGB)} <span class="muted" style="font-size:15px">متبقية — إدخال يدوي محلي</span></div>`
+          : `<p class="muted">الباقة غير متاحة: مفيش مصدر موثق لسه، ومش هنختلق رقم. شوف المتبقي في My WE واكتبه في شاشة الباقة.</p>`}
       </div>
       <div class="card">
         <h2>أوضاع سريعة</h2>
@@ -947,7 +960,13 @@ if (typeof document !== "undefined") {
       toast("اتخفّضت سرعة " + d.name + " لـ1 ميجا (تجريبي)");
       renderAll();
     });
-    $$("[data-exceed-block]").forEach((b) => b.onclick = () => toggleBlock(b.dataset.exceedBlock));
+    $$("[data-exceed-block]").forEach((b) => { b.disabled = !window.__realSession; b.onclick = () => toggleBlock(b.dataset.exceedBlock); });
+    const mq = $("#manualQuotaSave");
+    if (mq) mq.onclick = () => {
+      const v = Number($("#manualQuota").value);
+      if (!Number.isFinite(v) || v < 0) { toast("اكتب رقم متبقي صالح"); return; }
+      state.quota.manualRemainingGB = v; save(); toast("اتحفظ المتبقي يدويًا محليًا"); renderAll();
+    };
   }
   function setMode(mode) {
     if (!MODES[mode]) return;
@@ -988,7 +1007,7 @@ if (typeof document !== "undefined") {
           <button class="btn primary" id="wlAdd" style="margin-top:12px;width:100%">إضافة للقائمة البيضاء</button>`
           : (list.length ? list.map(deviceRow).join("") : '<p class="muted">لا أجهزة هنا الآن.</p>')}
       </div>
-      <p class="muted"><span class="badge info">أرقام توضيحية</span> استهلاك كل جهاز في النسخة التجريبية أرقام توضيحية. في الربط الحقيقي قد يكون تقديريًا حسب دعم الراوتر، والماك العشوائي يصعّب تتبع نفس الجهاز.</p>`;
+      <p class="muted">استهلاك الأجهزة غير متاح من مصدر موثق لسه.</p>`;
     $$("[data-tab]").forEach((b) => b.onclick = () => { deviceTab = b.dataset.tab; renderDevices(); });
     $$("[data-block]").forEach((b) => b.onclick = () => toggleBlock(b.dataset.block));
     $$("[data-limit]").forEach((b) => b.onclick = () => {
@@ -1054,7 +1073,7 @@ if (typeof document !== "undefined") {
           ${eff.isPrioritized ? '<span class="badge info">أولوية لعب</span>' : ""}
           ${schedNow.length && d.status === "connected" ? '<span class="badge warn">مقطوع بالموعد الآن</span>' : ""}</div>
         <div class="muted">${esc(d.type)} — <span dir="ltr">${esc(d.ip)}</span> — <span dir="ltr">${esc(d.mac)}</span></div>
-        <div class="muted">الاستهلاك (توضيحي): ${formatGB(d.usedGB)}${qs.ok && qs.status !== "unlimited" ? " من حد " + formatGB(d.quotaGB) + " (" + qs.percent + "%)" : ""}
+        <div class="muted">الاستهلاك: ${formatGB(d.usedGB)}${qs.ok && qs.status !== "unlimited" ? " من حد " + formatGB(d.quotaGB) + " (" + qs.percent + "%)" : ""}
           — الآن: ${formatMbps(d.liveMbps)}${state.mode !== "normal" ? " ← تقديري في وضع " + esc(MODES[state.mode].label) + ": " + formatMbps(eff.estimatedLiveMbps) : ""}
           ${eff.effectiveLimitMbps ? " — حد السرعة الفعلي: " + eff.effectiveLimitMbps + " ميجا" : ""}</div>
         ${schedNow.length ? `<div class="muted">موعد نشط: ${schedNow.map((s) => esc(s.label)).join("، ")} لحد ${fmtMin(schedNow[0].endMin)}</div>` : ""}
@@ -1076,13 +1095,12 @@ if (typeof document !== "undefined") {
         <button class="btn small" data-limit="${esc(d.id)}" aria-expanded="${editing}">الحدود</button>
         <button class="btn small" data-wl-toggle="${esc(d.id)}">${inWhitelist ? "إزالة من البيضاء" : "قائمة بيضاء"}</button>
         ${state.primaryDeviceId !== d.id ? `<button class="btn small" data-primary="${esc(d.id)}">جعله الأساسي</button>` : ""}
-        <button class="btn small ${d.status === "blocked" ? "" : "danger"}" data-block="${esc(d.id)}">
-          ${d.status === "blocked" ? "سماح" : "حظر"}</button>
       </div>
     </div>`;
   }
   async function toggleBlock(id) {
     const d = state.devices.find((x) => x.id === id); if (!d) return false;
+    if (!window.__realSession || !d.known) { toast("الحظر مش متاح في التطبيق لسه"); return false; }
     if (d.status !== "blocked") {
       const ok = await confirmAction("حظر جهاز؟",
         "هيتم حظر «" + d.name + "» من الشبكة في النسخة التجريبية. تقدر ترجعه من تبويب المحظورة.");
@@ -1111,63 +1129,47 @@ if (typeof document !== "undefined") {
 
   /* ---------- Quota ---------- */
   function renderQuota() {
-    const q = quota();
+    const manual = state.quota.manualRemainingGB;
+    let measured = null, hasAccess = false;
+    try { hasAccess = !!(window.RouterNative && RouterNative.hasUsageAccess && RouterNative.hasUsageAccess()); } catch (e) {}
+    if (hasAccess) { try { const b = RouterNative.wifiBytesMeasuredOnDevice(30); if (b >= 0) measured = b / 1073741824; } catch (e) {} }
     $("#screen-quota").innerHTML = `
       <div class="card">
-        <h2>استهلاك الباقة <span class="badge info">أرقام توضيحية</span></h2>
-        ${q.ok ? `<div class="big">${formatGB(q.remainingGB)} <span class="muted" style="font-size:15px">متبقية</span></div>
-        <div class="bar" role="progressbar" aria-label="نسبة استهلاك الباقة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clamp(q.percentUsed, 0, 100))}"><i style="width:${clamp(q.percentUsed, 0, 100)}%"></i></div>
-        <div class="kv"><span>إجمالي الباقة</span><strong>${formatGB(q.totalGB)}</strong></div>
-        <div class="kv"><span>المستهلك</span><strong>${formatGB(q.usedGB)} (<bdi dir="ltr">${q.percentUsed}%</bdi>)</strong></div>
-        <div class="kv"><span>المتوسط اليومي</span><strong>${formatGB(q.avgDailyGB)}</strong></div>
-        <div class="kv"><span>تكفي حوالي</span><strong>${q.daysUntilEmpty == null ? "—" : q.daysUntilEmpty + " يوم"}</strong></div>
-        <div class="kv"><span>التجديد بعد</span><strong>${q.daysLeftInCycle} يوم</strong></div>
-        <p class="muted">${!q.dailyDataValid ? "بيانات الاستهلاك اليومي غير سليمة، فمش هنأكد إن الباقة هتكفي. بدء حساب جديد بيصفّرها." :
-          q.willLast ? "حسب متوسطك الحالي الباقة هتكفي لحد التجديد." :
-          "تنبيه: بمتوسطك الحالي الباقة ممكن تخلص قبل التجديد. فعّل وضع توفير الباقة أو قلّل حدود الأجهزة الثقيلة."}</p>`
-        : `<p class="muted">${esc(q.error)}</p>`}
+        <h2>باقة WE</h2>
+        <p class="muted">اشتراكك WE. إجمالي الباقة والمتبقي من حساب WE غير متاحين هنا، ومش هنخمنهم ولا ندّعي قراءة حسابك. عدّادات الراوتر غايبة لحد دليل التقاط يثبتها.</p>
+        ${manual != null ? `<div class="big">${formatGB(manual)} <span class="muted" style="font-size:15px">متبقية — إدخال يدوي محلي</span></div>`
+          : `<p class="muted">المتبقي غير متاح لسه. شوفه في My WE واكتبه هنا يدويًا.</p>`}
+        <label for="manualQuota2">المتبقي من My WE بالجيجا (محلي بس)</label>
+        <div class="row"><input id="manualQuota2" type="number" min="0" inputmode="decimal" style="flex:1"
+          value="${manual == null ? "" : manual}">
+        <button class="btn" id="manualQuotaSave2">حفظ</button></div>
+        <button class="btn primary" id="myWeBtn" style="margin-top:12px;width:100%">افتح My WE</button>
       </div>
       <div class="card">
-        <h2>آخر ${state.quota.daily.length} يوم</h2>
-        ${state.quota.daily.length
-          ? '<canvas class="chart" id="quotaChart" width="600" height="150" role="img" aria-label="رسم استهلاك الأيام الأخيرة"></canvas>'
-          : '<p class="muted">لا بيانات يومية بعد (اتصفّرت مع بدء الحساب الجديد).</p>'}
-      </div>
-      <div class="card">
-        <h2>إعدادات الباقة والدورة</h2>
-        <label for="quotaTotal">حجم الباقة بالجيجا</label>
-        <input id="quotaTotal" type="number" min="1" inputmode="decimal" value="${state.quota.totalGB}">
-        <label for="quotaUsed">المستهلك حتى الآن بالجيجا</label>
-        <input id="quotaUsed" type="number" min="0" inputmode="decimal" value="${state.quota.usedGB}">
-        <div class="grid2">
-          <div><label for="quotaElapsed">أيام منقضية من الدورة</label>
-          <input id="quotaElapsed" type="number" min="0" inputmode="numeric" value="${state.quota.daysElapsed}"></div>
-          <div><label for="quotaCycle">مدة الدورة بالأيام</label>
-          <input id="quotaCycle" type="number" min="1" max="366" inputmode="numeric" value="${state.quota.cycleDays}"></div>
-        </div>
-        <button class="btn primary" id="quotaSave" style="margin-top:14px;width:100%">حفظ</button>
-        <button class="btn ghost" id="quotaReset" style="margin-top:10px;width:100%">بدء حساب جديد (تصفير المستهلك والبيانات اليومية)</button>
+        <h2>مقاس على الجهاز ده</h2>
+        ${measured != null
+          ? `<div class="big">${formatGB(measured)}</div><p class="muted">بايتات واي فاي مقاسة على الجهاز ده آخر 30 يوم بس — مش إجمالي باقة WE ومش استهلاك البيت كله.</p>`
+          : hasAccess
+            ? `<p class="muted">لسه مفيش قياس متاح على الجهاز ده، فمش هنعرض رقم.</p>`
+            : `<p class="muted">عشان نقيس بايتات الواي فاي على الجهاز ده بس، محتاجين إذن «الوصول لبيانات الاستخدام». من غيره مش هنعرض أي رقم.</p>
+               <button class="btn" id="usageAccessBtn">فعّل إذن الوصول للاستخدام</button>
+               <p class="muted">الخطوة: الإعدادات ← الوصول لبيانات الاستخدام ← راوتري الذكي ← سماح، وبعدين ارجع هنا.</p>`}
       </div>`;
-    drawChart();
-    $("#quotaSave").onclick = () => {
-      const t = validateQuotaInput($("#quotaTotal").value);
-      if (!t.ok) { toast(t.error); $("#quotaTotal").focus(); return; }
-      const u = coerceNumber($("#quotaUsed").value);
-      if (!isNum(u) || u < 0) { toast("المستهلك لازم يكون رقمًا صفرًا أو أكبر (الفاضي مرفوض)"); $("#quotaUsed").focus(); return; }
-      const elapsed = coerceNumber($("#quotaElapsed").value);
-      const cycle = coerceNumber($("#quotaCycle").value);
-      const probe = quotaForecast({ totalGB: t.value, usedGB: u, daysElapsed: elapsed, cycleDays: cycle });
-      if (!probe.ok) { toast(probe.error); $("#quotaElapsed").focus(); return; }
-      state.quota.totalGB = t.value; state.quota.usedGB = u;
-      state.quota.daysElapsed = elapsed; state.quota.cycleDays = cycle;
-      save(); logAction("تحديث إعدادات الباقة والدورة");
-      toast("اتحفظت إعدادات الباقة"); renderAll();
+    const mq2 = $("#manualQuotaSave2");
+    if (mq2) mq2.onclick = () => {
+      const v = Number($("#manualQuota2").value);
+      if (!Number.isFinite(v) || v < 0) { toast("اكتب رقم متبقي صالح"); return; }
+      state.quota.manualRemainingGB = v; save(); toast("اتحفظ المتبقي يدويًا محليًا"); renderAll();
     };
-    $("#quotaReset").onclick = async () => {
-      if (!await confirmAction("بدء حساب جديد؟",
-        "هيتصفّر المستهلك والبيانات اليومية وتبدأ دورة جديدة بنفس مدة الدورة الحالية في النسخة التجريبية.")) return;
-      state.quota.usedGB = 0; state.quota.daysElapsed = 0; state.quota.daily = [];
-      save(); logAction("بدء حساب باقة جديد وتصفير البيانات اليومية"); renderAll();
+    const mw = $("#myWeBtn");
+    if (mw) mw.onclick = () => {
+      if (!(window.RouterNative && RouterNative.openMyWe && RouterNative.openMyWe()))
+        toast("افتح تطبيق My WE بنفسك وشوف المتبقي");
+    };
+    const ua = $("#usageAccessBtn");
+    if (ua) ua.onclick = () => {
+      if (window.RouterNative && RouterNative.openUsageAccessSettings) RouterNative.openUsageAccessSettings();
+      else toast("فعّل «الوصول لبيانات الاستخدام» من إعدادات أندرويد");
     };
   }
   function drawChart() {
@@ -1205,15 +1207,26 @@ if (typeof document !== "undefined") {
     state.chat = state.chat.slice(-MAX_CHAT);
     // No save(): chat is session-only and serializeState strips it.
   }
-  function renderAssistant() {
+  function renderExample() {
+    const el = $("#screen-example"); if (!el) return;
+    el.innerHTML = `
+      <div class="card demo-numbers">
+        <h2>مثال — أرقام للتوضيح بس</h2>
+        <p class="muted">الشاشة دي مثال معلّم: الأرقام دي مش من راوترك ولا من حساب WE.</p>
+        <div class="grid3">
+          <div class="stat"><div class="v">${formatMbps(live.down)}</div><div class="l">تحميل مثال</div></div>
+          <div class="stat"><div class="v">${formatMbps(live.up)}</div><div class="l">رفع مثال</div></div>
+          <div class="stat"><div class="v num" dir="ltr">${Math.round(live.signal)}%</div><div class="l">إشارة مثال</div></div>
+        </div>
+      </div>`;
+  }
+  function renderAssistant() { const el=$("#screen-assistant"); if(!el) return;
     const p = providerStatus();
     const secondary = state.devices.find((d) => d.id === "d4") || state.devices[0];
     $("#screen-assistant").innerHTML = `
       <div class="card">
         <h2>المساعد — قواعد محلية</h2>
-        <p class="muted">${p.provider === "local"
-          ? "شغال دلوقتي بقواعد محلية داخل التطبيق (تجريبي). الاتصال الحقيقي بنموذج ذكاء اصطناعي يحتاج مفتاح API بتاعك من شاشة المزيد ← مفاتيح الذكاء الاصطناعي (للجلسة فقط، مش بيتحفظ)، ومفيش أي بيانات بتتبعت بره في النسخة دي."
-          : "مفتاح " + esc(p.provider) + " موجود في ذاكرة الجلسة فقط وهيختفي عند إغلاق التطبيق. النسخة التجريبية لا ترسل طلبات خارجية بعد؛ الردود الحالية من القواعد المحلية."}</p>
+        <p class="muted">مساعد محلي بقواعد داخل التطبيق، من غير مفتاح ومن غير أي طلب خارجي. اسأله عن الربط والتقرير والباقة والحظر.</p>
         <div class="chips">
           ${["الباقة فاضل فيها كام؟", "النت بطيء ليه؟", "شغّل وضع المذاكرة", "مين متصل؟", "اختبار سرعة"].map(
             (c) => `<button class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join("")}
@@ -1245,6 +1258,20 @@ if (typeof document !== "undefined") {
   async function sendChat(raw) {
     const text = String(raw || "").trim();
     if (!text) return;
+    const localAnswer = (() => {
+      if (/تقرير|تشخيص/.test(text)) return "من «المزيد» اضغط «صدّر التقرير» في أي وقت، ولو محاولة فشلت هيظهر زرار بارز في شاشة الفشل. التقرير من غير كلمة مرور أو توكن.";
+      if (/التقاط|capture/i.test(text)) return "الالتقاط اليدوي مرة واحدة من شاشة الإعداد أو الفشل: قراءة صفحة وسكريبتات وتوكن منقاة، من غير كلمة مرور ومن غير إرسال دخول.";
+      if (/اربط|ربط|دخول/.test(text)) return "من الرئيسية «ابدأ ربط الراوتر»: العنوان، بيانات الملصق، محاولة واحدة، وبعدها النتيجة وفترة الانتظار.";
+      if (/باقة|متبقي/.test(text)) return state.quota.manualRemainingGB != null
+        ? "المتبقي اللي دخلته يدويًا: " + formatGB(state.quota.manualRemainingGB) + " (محلي بس)."
+        : "الباقة غير متاحة من مصدر موثق لسه؛ تقدر تدخل المتبقي يدويًا من الرئيسية وهيتحفظ محليًا بس.";
+      if (/حظر|احظر/.test(text)) return window.__realSession
+        ? "الحظر متاح للأجهزة المعروفة بس بعد الجلسة الحقيقية."
+        : "الحظر معطّل لحد ما تحصل جلسة حقيقية ويبقى الجهاز معروفًا.";
+      if (/مفتاح|api/i.test(text)) return "مفيش مفتاح مطلوب؛ المساعد قواعد محلية داخل التطبيق.";
+      return null;
+    })();
+    if (localAnswer) { pushChat("user", text); pushChat("bot", localAnswer); renderAll(); return; }
     pushChat("user", text);
     renderAssistant();
     const cmd = parseCommand(text, state.devices, pendingCommand);
@@ -1418,6 +1445,14 @@ if (typeof document !== "undefined") {
           <button type="button" class="btn ghost" id="connBackBtn">رجوع للرئيسية</button>
           <button type="button" class="btn ghost" id="connCancelBtn">إلغاء ومسح كلمة المرور</button>
           <button type="button" class="btn" id="connRetryBtn" disabled>إعادة المحاولة بعد الانتظار</button>
+          <button type="button" class="btn" id="diagExportBtn">صدّر التقرير</button>
+          <button type="button" class="btn" id="captureBtn">التقاط يدوي مرة واحدة</button>
+        </div>
+        <div class="diag-fail hidden" id="diagFailPrompt" role="alert">
+          <strong>حصلت مشكلة في المحاولة.</strong>
+          <span>صدّر تقرير تشخيصي آمن وابعته للمراجعة — من غير كلمة مرور أو توكن.</span>
+          <button type="button" class="btn primary" id="diagExportFailBtn">صدّر التقرير دلوقتي</button>
+          <button type="button" class="btn" id="captureFailBtn">التقاط يدوي مرة واحدة</button>
         </div>
       </div>
 
@@ -1486,7 +1521,7 @@ if (typeof document !== "undefined") {
       </div>
 
       <div class="card">
-        <h2>اختبار السرعة <span class="badge info">أرقام توضيحية</span></h2>
+        <h2>اختبار السرعة</h2>
         <div class="grid3">
           <div class="stat"><div class="v" id="stDown">—</div><div class="l">تحميل</div></div>
           <div class="stat"><div class="v" id="stUp">—</div><div class="l">رفع</div></div>
@@ -1515,6 +1550,7 @@ if (typeof document !== "undefined") {
         ${CAPABILITIES.map((c) => `<div class="kv"><span>${esc(c.label)}</span>${capBadge(c.status)}</div>`).join("")}
         <div class="row" style="margin-top:14px">
           <button class="btn" id="backupBtn">تصدير نسخة احتياطية JSON</button>
+          <button class="btn" id="diagExportBtn2">صدّر التقرير التشخيصي</button>
           <button class="btn danger" id="rebootBtn">إعادة تشغيل</button>
           <button class="btn danger" id="factoryBtn">ضبط المصنع</button>
         </div>
@@ -1522,24 +1558,7 @@ if (typeof document !== "undefined") {
         ${window.RouterNative && RouterNative.canExport && !RouterNative.canExport()
           ? '<p class="muted" role="note">التصدير لملف في «التنزيلات» محتاج أندرويد 10 أو أحدث؛ على نسختك الإعدادات محفوظة جوه التطبيق بس.</p>' : ""}
       </div>
-
-      <div class="card">
-        <h2>مفاتيح الذكاء الاصطناعي (جلسة فقط)</h2>
-        <p class="muted">المفاتيح بتفضل في ذاكرة الجلسة بس وبتختفي عند إغلاق التطبيق؛
-        <strong>مش بتتحفظ في localStorage ولا في النسخة الاحتياطية</strong>.
-        مفيش مفتاح جاهز جوه التطبيق، والنسخة التجريبية لا ترسل أي طلبات خارجية.</p>
-        ${[["gemini","Gemini"],["groq","Groq"],["openrouter","OpenRouter"],["cloudflare","Cloudflare Workers AI"]].map(([k,label]) => `
-          <label for="key-${k}">${label} ${sessionKeys[k] ? '<span class="badge ok">موجود في الجلسة</span>' : ""}</label>
-          <div class="row">
-            <input id="key-${k}" type="password" dir="ltr" autocomplete="off" style="flex:1"
-              placeholder="${sessionKeys[k] ? "•••• (في الجلسة)" : "الصق مفتاحك هنا"}" value="">
-            <button class="btn small danger" data-key-delete="${k}" ${sessionKeys[k] ? "" : "disabled"}
-              aria-label="حذف مفتاح ${label} من الجلسة">حذف المفتاح</button>
-          </div>`).join("")}
-        <button class="btn primary" id="keysSave" style="margin-top:14px;width:100%">حفظ المفاتيح للجلسة فقط</button>
-      </div>
-
-      <div class="card">
+<div class="card">
         <h2>سجل الإجراءات</h2>
         ${state.log.length ? '<ul class="log">' + state.log.slice(0, 20).map((l) =>
           "<li>" + esc(l.text) + ' <span class="muted">' + esc(new Date(l.at).toLocaleString("ar-EG")) + "</span></li>").join("") + "</ul>"
@@ -1608,7 +1627,47 @@ if (typeof document !== "undefined") {
           "اتصل بواي فاي البيت وحاول تاني، أو اكتب عنوان الراوتر يدويًا (غالبًا 192.168.1.1).");
       }
     };
+    window.__diagAttempt = window.__diagAttempt || { startedAt: null, steps: [] };
+    const shareDiagnostic = () => {
+      const meta = { appVersion: "unknown", build: "unknown", androidSdk: null, deviceModel: "unknown" };
+      try { if (window.RouterNative && RouterNative.appVersion) meta.appVersion = RouterNative.appVersion(); } catch (e) {}
+      try { if (window.RouterNative && RouterNative.buildCode) meta.build = String(RouterNative.buildCode()); } catch (e) {}
+      try { if (window.RouterNative && RouterNative.androidSdk) meta.androidSdk = RouterNative.androidSdk(); } catch (e) {}
+      try { if (window.RouterNative && RouterNative.deviceModel) meta.deviceModel = RouterNative.deviceModel(); } catch (e) {}
+      const payload = JSON.stringify(buildDiagnosticReport(window.__diagAttempt, meta), null, 2);
+      try {
+        if (window.RouterNative && RouterNative.shareDiagnosticReport) {
+          if (!RouterNative.shareDiagnosticReport(payload))
+            throw new Error(RouterNative.lastExportError ? RouterNative.lastExportError() : "unknown");
+          toast("اتجهز التقرير للمشاركة بعد تنقية الأسرار");
+          return;
+        }
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob); const a = document.createElement("a");
+        a.href = url; a.download = "router-diagnostic.json";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (e) { toast("ما قدرناش نصدّر التقرير: " + (e && e.message ? e.message : "غير معروف")); }
+    };
+    window.__routerCapture = (json) => {
+      try { if (window.RouterNative && RouterNative.shareDiagnosticReport) RouterNative.shareDiagnosticReport(json); }
+      catch (e) { toast("ما قدرناش نشارك الالتقاط"); }
+    };
+    ["#captureBtn", "#captureFailBtn"].forEach((sel) => {
+      const b = $(sel); if (!b) return;
+      b.onclick = async () => {
+        const ip = $("#routerIp").value.trim();
+        if (!await confirmAction("التقاط يدوي مرة واحدة؟",
+          "هنقرا صفحة الراوتر وسكريبتاتها ورد التوكن بس، من غير كلمة مرور ومن غير إرسال دخول، وهنجهز JSON منقى للمشاركة.")) return;
+        if (window.RouterNative && RouterNative.captureDiagnostic) RouterNative.captureDiagnostic(ip);
+        else toast("الالتقاط متاح من تطبيق أندرويد بس");
+      };
+    });
+    ["#diagExportBtn", "#diagExportBtn2", "#diagExportFailBtn"].forEach((sel) => {
+      const b = $(sel); if (b) b.onclick = shareDiagnostic;
+    });
     window.__routerStage = (stage, message) => {
+      window.__diagAttempt.steps.push({ at: new Date().toISOString(), stage, message });
       const el = $("#connStage"); if (el) el.textContent = "المرحلة: " + message;
       const d = $("#connDetails"); if (d) d.textContent = message;
     };
@@ -1629,6 +1688,12 @@ if (typeof document !== "undefined") {
         "cooldown": "استنى قبل محاولة جديدة",
         "busy": "في محاولة شغالة"
       };
+      window.__diagAttempt = { startedAt: window.__diagAttempt.startedAt,
+        finishedAt: new Date().toISOString(), verdict: res && res.verdict, detail,
+        steps: window.__diagAttempt.steps.length ? window.__diagAttempt.steps : steps };
+      if (res && res.verdict === "login-ok") window.__realSession = true;
+      const failPrompt = $("#diagFailPrompt");
+      if (failPrompt) failPrompt.classList.toggle("hidden", !res || res.verdict === "login-ok");
       r.textContent = detail || steps[steps.length - 1] || "";
       const det = $("#connDetails"); if (det) det.textContent = steps.join(" ");
       const st = $("#connStage"); if (st) st.textContent = "المرحلة: خلصت المحاولة";
@@ -1710,6 +1775,7 @@ if (typeof document !== "undefined") {
           "محاولة الربط الحقيقي بتشتغل من تطبيق أندرويد بس. وضع Demo شغال عادي من غير شبكة.");
         return;
       }
+      window.__diagAttempt = { startedAt: new Date().toISOString(), steps: [] };
       try { RouterNative.connect(ip, user, pass); }
       catch (e) {
         btn.disabled = false; btn.textContent = "محاولة ربط حقيقي بالراوتر";
@@ -1903,28 +1969,8 @@ if (typeof document !== "undefined") {
       if (!await confirmAction("تأكيد أخير", "متأكد؟ ضبط المصنع لا يمكن التراجع عنه على جهاز حقيقي.")) return;
       logAction("ضبط مصنع تجريبي"); toast("ضبط مصنع تجريبي — لا اتصال حقيقي");
     };
-    $("#keysSave").onclick = () => {
-      let changed = 0;
-      for (const k of Object.keys(sessionKeys)) {
-        const v = $("#key-" + k).value.trim();
-        if (v) {
-          if (v.length < 8) { toast("مفتاح " + k + " شكله قصير جدًا؛ ما حفظناهوش"); return; }
-          sessionKeys[k] = v; changed++;
-        }
-      }
-      logAction("حفظ مفاتيح ذكاء اصطناعي في ذاكرة الجلسة فقط");
-      toast(changed ? "اتحفظت المفاتيح للجلسة فقط وهتختفي عند الإغلاق"
-                    : "ما دخلتش مفاتيح جديدة؛ اللي في الجلسة زي ما هو");
-      renderAll();
-    };
-    $$("[data-key-delete]").forEach((b) => b.onclick = () => {
-      sessionKeys[b.dataset.keyDelete] = "";
-      logAction("حذف مفتاح " + b.dataset.keyDelete + " من الجلسة");
-      toast("اتحذف مفتاح " + b.dataset.keyDelete + " من الجلسة");
-      renderAll();
-    });
     $("#resetDemo").onclick = async () => {
-      if (!await confirmAction("تصفير بيانات التجربة؟", "هترجع كل البيانات التجريبية لوضعها الأول وتتمسح مفاتيح الجلسة.")) return;
+      if (!await confirmAction("تصفير بيانات التجربة؟", "هترجع كل البيانات التجريبية لوضعها الأول .")) return;
       try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
       Object.keys(sessionKeys).forEach((k) => { sessionKeys[k] = ""; });
       guestSessionPassword = ""; guestExpiresAt = null; pendingCommand = null;
@@ -1936,7 +1982,7 @@ if (typeof document !== "undefined") {
   /* ---------- Shell ---------- */
   function renderAll() {
     preserveUi(() => {
-      renderHome(); renderDevices(); renderQuota(); renderAssistant(); renderMore();
+      renderHome(); renderDevices(); renderQuota(); renderExample(); renderMore();
     });
   }
   let currentScreen = "home";
@@ -1978,6 +2024,11 @@ if (typeof document !== "undefined") {
   }
   if (recoveredNote) save(); // purge corrupt/secret-bearing blob immediately
   applyTheme();
+  const demoChip = $("#demoChip");
+  if (demoChip) demoChip.onclick = () => {
+    const d = $("#demoDetails"); const open = d.classList.toggle("hidden") === false;
+    demoChip.setAttribute("aria-expanded", String(open));
+  };
   selectScreen("home");
   renderAll();
   if (recoveredNote) toast(recoveredNote);
@@ -2001,7 +2052,7 @@ if (typeof document !== "undefined") {
       toggle.setAttribute("aria-expanded", String(open));
       alertEl.classList.toggle("open", open);
     };
-    $("#strangerBlock").onclick = async () => {
+    const sb=$("#strangerBlock"); if(sb) sb.onclick = async () => {
       $("#strangerAlert").classList.add("hidden");
       const done = await toggleBlock(stranger.id);
       if (done) {

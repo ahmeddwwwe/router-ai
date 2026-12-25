@@ -8,7 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; img-src 'self' data:; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#10181f">
-<meta name="description" content="راوتري الذكي — نسخة تجريبية لإدارة الراوتر والباقة والأجهزة">
+<meta name="description" content="راوتري الذكي — إدارة وربط راوترك على شبكة البيت">
 <title>راوتري الذكي</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -20,14 +20,16 @@
   <header class="topbar">
     <div class="topbar-text">
       <h1>راوتري الذكي</h1>
-      <p class="sub">مستشارك الهادئ لشبكة البيت</p>
+      <p class="sub">إدارة وربط راوترك على شبكة البيت</p>
     </div>
     <!-- aria-pressed=true لأن الوضع الافتراضي ليلي؛ على app.js مزامنته في applyTheme عند التبديل/الاسترجاع -->
     <button type="button" id="themeBtn" class="iconbtn" aria-label="الوضع الليلي" aria-pressed="true"><span aria-hidden="true">🌙</span></button>
   </header>
-  <div class="demo-strip" role="note" aria-label="تنبيه: نسخة تجريبية">
-    <span class="demo-pill" dir="ltr">DEMO</span>
-    <span>وضع <bdi dir="ltr">Demo</bdi> شغال من غير شبكة والأرقام توضيحية — والربط الحقيقي اختياري من «المزيد».</span>
+  <button type="button" class="demo-chip" id="demoChip" aria-expanded="false" aria-controls="demoDetails">
+    <span class="demo-pill" dir="ltr">DEMO</span><span>وضع تجريبي</span><span aria-hidden="true">⌄</span>
+  </button>
+  <div class="demo-strip hidden" id="demoDetails" role="note">
+    <span>الأرقام اللي شايفها مش من راوتر حقيقي، والربط الحقيقي اختياري من «المزيد». اضغط الشيب تاني للإغلاق.</span>
   </div>
 </div>
 
@@ -49,7 +51,6 @@
   <div id="strangerDetails" class="alert-details hidden">
     <p id="strangerInfo"></p>
     <div class="row">
-      <button type="button" id="strangerBlock" class="btn danger">حظر</button>
       <button type="button" id="strangerAllow" class="btn ghost">سماح</button>
     </div>
   </div>
@@ -79,7 +80,7 @@
   </section>
   <section class="screen" id="screen-devices" aria-label="الأجهزة"></section>
   <section class="screen" id="screen-quota" aria-label="الباقة"></section>
-  <section class="screen" id="screen-assistant" aria-label="المساعد"></section>
+  <section class="screen" id="screen-example" aria-label="مثال"></section>
   <section class="screen" id="screen-more" aria-label="المزيد"></section>
 </main>
 
@@ -96,9 +97,9 @@
     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 20h16"/><path d="M7 20v-6"/><path d="M12 20V9"/><path d="M17 20V5"/></svg></span>
     <span>الباقة</span>
   </button>
-  <button type="button" data-screen="assistant">
+  <button type="button" data-screen="example">
     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/></svg></span>
-    <span>المساعد</span>
+    <span>مثال</span>
   </button>
   <button type="button" data-screen="more">
     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg></span>
