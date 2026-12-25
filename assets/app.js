@@ -873,7 +873,6 @@ if (typeof document !== "undefined") {
     const exceeded = exceededDevices();
     const primary = state.devices.find((d) => d.id === state.primaryDeviceId);
     $("#screen-home").innerHTML = `
-      ${recoveredNote ? `<div class="card"><p class="muted" role="status">${esc(recoveredNote)}</p></div>` : ""}
       <div class="card connect-hero">
         <h2>اربط راوترك</h2>
         <div class="conn-status"><span class="badge warn">مش مربوط حقيقي لسه</span>
@@ -881,6 +880,8 @@ if (typeof document !== "undefined") {
         <p class="muted">الخطوات: عنوان الراوتر، بيانات الملصق، محاولة واحدة، وبعدها النتيجة. كلمة المرور للجلسة بس ومش بتتحفظ.</p>
         <button class="btn primary" id="goSetupBtn">ابدأ ربط الراوتر</button>
       </div>
+      <div id="strangerSlot"></div>
+      ${recoveredNote ? `<div class="card"><p class="muted" role="status">${esc(recoveredNote)}</p></div>` : ""}
       <div class="card demo-numbers">
         <div class="row between"><h2>حالة النت الآن</h2>
           <span class="badge ok">متصل — تجريبي</span></div>
@@ -1990,7 +1991,16 @@ if (typeof document !== "undefined") {
     if (!stranger || state.strangerHandled) return;
     $("#strangerInfo").textContent = stranger.name + " — " + stranger.ip + " — " + stranger.mac +
       (isRandomMac(stranger.mac) ? " (ماك عشوائي)" : "");
-    $("#strangerAlert").classList.remove("hidden");
+    /* الترتيب: بطاقة الربط أولًا بعد البانر، والتحذير صف مضغوط بعدها */
+    const slot = $("#strangerSlot"), alertEl = $("#strangerAlert");
+    if (slot && alertEl.parentNode !== slot) slot.appendChild(alertEl);
+    alertEl.classList.remove("hidden");
+    const toggle = $("#strangerToggle"), details = $("#strangerDetails");
+    if (toggle && details) toggle.onclick = () => {
+      const open = details.classList.toggle("hidden") === false;
+      toggle.setAttribute("aria-expanded", String(open));
+      alertEl.classList.toggle("open", open);
+    };
     $("#strangerBlock").onclick = async () => {
       $("#strangerAlert").classList.add("hidden");
       const done = await toggleBlock(stranger.id);

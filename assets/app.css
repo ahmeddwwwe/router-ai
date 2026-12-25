@@ -592,3 +592,16 @@ bdi{unicode-bidi:isolate}
 .conn-actions{display:flex;gap:var(--space-inner);flex-wrap:wrap;margin-top:var(--space-inner)}
 .conn-actions .btn{flex:1 1 8rem}
 @media (max-width:379px),(max-width:23.6875rem){.journey{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ===== 2.4: تحذير جهاز غريب صف مضغوط بعد بطاقة الربط ===== */
+#strangerSlot:empty{display:none}
+.alert-compact{margin:0 0 var(--space-card);padding:0;flex-direction:column;gap:0;flex-wrap:nowrap}
+.alert-summary{display:flex;align-items:center;gap:.5rem;width:100%;min-height:max(48px,3rem);
+  padding:.5rem .75rem;background:none;border:0;color:var(--text);cursor:pointer;text-align:start;font:inherit}
+.alert-summary .alert-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.alert-summary .alert-icon svg{width:1.25rem;height:1.25rem}
+.alert-chevron{flex:none;font-size:1.125rem;line-height:1;color:var(--muted);transition:transform var(--motion-fast) ease}
+.alert-compact.open .alert-chevron{transform:rotate(180deg)}
+.alert-details{padding:0 .75rem .75rem}
+.alert-details p{margin:0 0 .5rem}
+@media (max-width:379px),(max-width:23.6875rem){.alert-compact{flex-direction:column}.alert-details .row{flex-direction:row}.alert-details .row>.btn{flex:1;width:auto}}

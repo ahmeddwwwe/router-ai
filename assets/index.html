@@ -35,17 +35,23 @@
   <div class="noscript" role="alert">التطبيق محتاج تفعيل JavaScript عشان يعرض الشاشات ويشتغل. فعّله من إعدادات المتصفح وبعدين حدّث الصفحة.</div>
 </noscript>
 
-<div id="strangerAlert" class="alert hidden" role="alert">
-  <span class="alert-icon" aria-hidden="true">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r="0.4" fill="currentColor"/></svg>
-  </span>
-  <div class="alert-text">
-    <strong>جهاز غريب ظهر على الشبكة</strong>
+<!-- تنبيه مضغوط: صف واحد (نص + شارة + سهم) يتفرد بالضغط؛
+     app.js ينقله لفتحة الرئيسية بعد بطاقة الربط مباشرة -->
+<div id="strangerAlert" class="alert alert-compact hidden" role="alert">
+  <button type="button" id="strangerToggle" class="alert-summary" aria-expanded="false" aria-controls="strangerDetails">
+    <span class="alert-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r="0.4" fill="currentColor"/></svg>
+    </span>
+    <span class="alert-text"><strong>جهاز غريب ظهر على الشبكة</strong></span>
+    <span class="badge bad">تنبيه</span>
+    <span class="alert-chevron" aria-hidden="true">⌄</span>
+  </button>
+  <div id="strangerDetails" class="alert-details hidden">
     <p id="strangerInfo"></p>
-  </div>
-  <div class="row">
-    <button type="button" id="strangerBlock" class="btn danger">حظر</button>
-    <button type="button" id="strangerAllow" class="btn ghost">سماح</button>
+    <div class="row">
+      <button type="button" id="strangerBlock" class="btn danger">حظر</button>
+      <button type="button" id="strangerAllow" class="btn ghost">سماح</button>
+    </div>
   </div>
 </div>
 
