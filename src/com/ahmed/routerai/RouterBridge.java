@@ -32,6 +32,10 @@ import org.json.JSONObject;
 /** Thin Android wrapper around RouterCore (the tested production logic). */
 public class RouterBridge {
     private static final java.util.concurrent.atomic.AtomicBoolean CONNECT_GUARD=new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** One owner at a time for anything that binds the process to the Wi-Fi
+     *  network: a diagnostic capture must not collide with a connect. */
+    static boolean acquireConnectGuard(){ return CONNECT_GUARD.compareAndSet(false,true); }
+    static void releaseConnectGuard(){ CONNECT_GUARD.set(false); }
     private final Context context; private final WebView webView;
     private volatile String lastExportError="";
     public RouterBridge(Context context, WebView webView) {
@@ -133,7 +137,7 @@ public class RouterBridge {
         }catch(Exception e){lastExportError=e.getClass().getSimpleName();return false;}
     }
     @JavascriptInterface public void connect(final String ip, final String user, final String pass) {
-        if(!CONNECT_GUARD.compareAndSet(false,true)){
+        if(!acquireConnectGuard()){
             java.util.List<String> st=new java.util.ArrayList<>(); st.add("في محاولة ربط شغالة بالفعل.");
             deliver("busy",st,"استنى نتيجتها؛ مش هنبدأ محاولة تانية ولا هنفك ربط الشبكة من تحت المحاولة الشغالة.");
             return;
@@ -172,15 +176,21 @@ public class RouterBridge {
                 });
                 deliver(r.verdict,r.steps,r.detail,r.verdictMarkersJson,r.postLoginJson,r.attemptId,r.fieldsJson,r.sentFieldsJson);
             } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
-          } finally { CONNECT_GUARD.set(false); }
+          } finally { releaseConnectGuard(); }
         }}).start();
     }
     @JavascriptInterface public void captureDiagnostic(final String ip){
+        if(!acquireConnectGuard()){
+            java.util.List<String> st=new java.util.ArrayList<>(); st.add("في محاولة ربط شغالة بالفعل.");
+            deliver("busy",st,"استنى نتيجتها؛ مش هنبدأ التقاط في نفس الوقت.");
+            return;
+        }
         new Thread(new Runnable(){@Override public void run(){
             String json;
             try{ json=RouterCore.capture(ip,new RouterCore.Listener(){
                 @Override public void stage(String s,String m){deliverStage(s,m);} }); }
             catch(Exception e){ json="{\"capture\":\"error\"}"; }
+            finally { releaseConnectGuard(); }
             final String js="window.__routerCapture && window.__routerCapture("+JSONObject.quote(json)+");";
             webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
         }}).start();

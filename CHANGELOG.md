@@ -1,3 +1,18 @@
+## 2.8.9-debug (versionCode 42)
+
+- **مسارا بدء المحاولة بقوا يقولوا السبب**: `connect` و`capture` بيكتبوا نوع الاستثناء ورسالة قصيرة منقّاة (`failureText`) بدل «تعذر بدء المحاولة» الجافة — الـquery بيتشال، وأي حاجة بشكل سر بتتحول `<redacted>`، والطول بحد 120 حرف. عشان التقارير ما تفضلش تقول «تعذر» من غير سبب.
+- **guard واحد للربط والالتقاط**: `captureDiagnostic` بقى بياخد نفس `CONNECT_GUARD` بتاع `connect`، فمستحيل التقاط يزاحم محاولة ربط على `bindProcessToNetwork`؛ ولو فيه محاولة شغالة بيرجع `busy` برسالة.
+- **وميض الإقلاع اتشال**: ثيم `AppTheme` بـ`windowBackground` = `#10181F` (نفس `--bg` بتاع الشاشة الداكنة) بدل خلفية النظام الافتراضية.
+- **مسجّل هنا إن دول اتقاسوا واتقروا ومش عيوب، ومحدش «يصلحهم» بعدين**: (أ) `timeout(1)` جوه حلقة القراءة قيمته مترمية ومش بتغيّر `setReadTimeout` — الغرض منه رمي `SocketTimeoutException` عند انتهاء الميزانية الكلية؛ (ب) `assertNoSecrets` بـ`matches("(?s).*...")` قِيس على 1MB: 267ms لحمولة نضيفة و25ms لو فيه سر، مرة واحدة عند التصدير وبره الـUI thread؛ (ج) `SDK_INT>=29` في `canExport` قرار مقصود (مفيش تصدير كاذب على أندرويد قديم من غير تدفق أذونات)؛ (د) `parseCookieDate` بأربع صيغ وبيرجع `-1` والكولر بيتجاهله → كوكي session، وده سلوك RFC؛ (هـ) `bindProcessToNetwork` بدون fallback مقصود عشان الباسورد مايخرجش على بيانات الموبايل.
+
+## 2.8.8-debug (versionCode 41)
+
+- الفحوصات ذات الأولوية بتشتغل **قبل** الجرد العام وعلى ميزانية وقت لوحدها (15 ثانية)، فمش ممكن الجرد ياخد وقتها ويخليها ماتشتغلش: سلسلة DSL، سلسلة منافذ LAN، والصفحتين المرشحتين.
+- أي صفحة الفيرموير نفسه سمّاها (arpTable، macTable، DSL، clients، WANInfo، LanMgr، LogManag، DiagnosisManag، RouteIpv4) بتتاخد قبل باقي الجرد، وليها عدّاد لوحده (`pagesPriority`) مش بيتحسب على سقف الجرد (`pagesInventory`، بقى 90). أي حاجة السقف أسقطها بيتكتب لها سبب مميز «سقف 90 صفحة (الجرد العام)».
+- صفحة `.lp` من قائمة الراوتر بترجع 404 على مسارها المجرّد بتتعاد مرة واحدة عبر `getpage.lua?nextpage=<نفس الاسم>` (نفس الاسم اللي الفيرموير عرضه، مش اسم مخترع)، والطلب ده بيتسجل في `navRequests` بـ`origin:"menu-retry"`.
+- `navRequests` بقى بيسجل قيمة `pid` اللي الفيرموير نفسه بعتها، عشان نعرف من التقرير أي pid لأي صفحة بدل التخمين.
+- الـdenylist زي ما هو: devicemanag، accountmanag، qos، firewall، ddns مرفوضين.
+
 ## 2.8.7-debug (versionCode 40)
 
 - فحوصات قراءة بس لصفحات مسمّاة من مصدر منشور، وبتتحفظ بس لو العلامة المذكورة موجودة في الرد: سلسلة DSL (`getpage.lua?pid=1002&nextpage=Internet_AdminInternetStatus_DSL_t.lp` بعدها `common_page/internet_dsl_interface_lua.lua` بـReferer الصفحة) بعلامة `OBJ_DSLINTERFACE_ID`، وسلسلة منافذ LAN (`Localnet_LocalnetStatusAd_t.lp` بعدها `common_page/lanStatus_lua.lua`) بعلامة `OBJ_ETH_ID`، وصفحتين مرشحتين من مصدر منشور لموديل قريب: `Basic_clients_lua.lua` بعلامة `OBJ_CLIENTS_ID` و`Internet_WANInfo_lua.lua` بعلامة `OBJ_TOTALSPEED_ID`.

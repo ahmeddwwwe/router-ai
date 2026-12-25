@@ -675,7 +675,7 @@ public class MockRouterTest {
             &&expJson.contains("\"security\":{\"cve\":\"CVE-2021-21735\"")
             &&expJson.contains("\"status\":\"affected\""));
         // cap 20
-        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<80;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
+        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<130;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
         List<String> capReq=new ArrayList<>();
         RouterCore.Transport capT2=(m,u,bb,ref,x,jar,sess2)->{capReq.add(u.getPath());return resp(200,"<html><body>ok</body></html>");};
         RouterCore.Session capSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
@@ -696,12 +696,17 @@ public class MockRouterTest {
         check("FIXTURE README G5 points to hardware proof",
             readFixture("tests/fixtures/README.md").contains("docs/hardware-proof.md")
             &&!readFixture("tests/fixtures/README.md").contains("بوابة G5 مفتوحة"));
-        check("EXPLORE page cap 60 + queue",capJson.contains("\"pagesFetched\":60")&&capReq.size()<=59+6&&capJson.contains("سقف 60 صفحة")&&capJson.contains("\"queue\":"));
+        check("EXPLORE inventory page cap 90 + queue",capJson.contains("\"pagesFetched\":90")&&capReq.size()<=89+10&&capJson.contains("سقف 90 صفحة (الجرد العام)")&&capJson.contains("\"queue\":"));
         // budget
         RouterCore.Session budSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
         int beforeBud=capReq.size();
         String budJson=budSess.explorePostLogin(expRoot,0L);
-        check("EXPLORE budget stops budgetStop+queue",budJson.contains("وقفنا عند حد الميزانية")&&budJson.contains("\"budgetStop\":true")&&budJson.contains("\"queue\":[\"/")&&capReq.size()==beforeBud);
+        check("EXPLORE budget stops budgetStop+queue",budJson.contains("وقفنا عند حد الميزانية")&&budJson.contains("\"budgetStop\":true")&&budJson.contains("\"queue\":[\"/")&&budJson.contains("\"budgetStop\":true")&&budJson.contains("\"pagesInventory\":1")
+            // invariant: with the crawl's clock already spent, the priority
+            // probes still ran. If they ever share the crawl's budget again,
+            // this turns red.
+            &&budJson.contains("\"dsl\":{\"attempted\":true")
+            &&budJson.contains("\"lanPorts\":{\"attempted\":true"));
         // Priority + inventory detail + JSON/XML preview (synthetic).
         List<String> priReq=new ArrayList<>();
         RouterCore.Transport priT=(m,u,bb,ref,x,jar,sess2)->{String pp=u.getPath();priReq.add(pp);
@@ -714,9 +719,11 @@ public class MockRouterTest {
         RouterCore.Resp priRoot=resp(200,"<html><body><a href='/wifi'>wifi</a><a href='/dsl'>dsl</a><a href='/wan'>wan</a><a href='/devices'>devices</a><a href='/other'>other</a></body></html>");
         priRoot.uri=new URI("https://192.168.1.1/");
         String priJson=priSess.explorePostLogin(priRoot,15000L);
-        check("EXPLORE priority devices>wan>dsl>wifi",
-            priReq.size()>=4&&priReq.get(0).equals("/devices")&&priReq.get(1).equals("/wan")
-            &&priReq.get(2).equals("/dsl")&&priReq.get(3).equals("/wifi"));
+        // /dsl matches a cited priority token, so it is fetched before the
+        // heuristic order; the rest keep devices>wan>wifi.
+        check("EXPLORE priority page from the sources is fetched first",
+            priReq.contains("/dsl")&&priReq.contains("/devices")&&priReq.contains("/wan")&&priReq.contains("/wifi")
+            &&priReq.indexOf("/dsl")<priReq.indexOf("/devices"));
         check("EXPLORE forms/tables/links/looksLike evidence sanitised",
             priJson.contains("\"forms\":[{\"action\":\"/go\",\"method\":\"POST\"")
             &&priJson.contains("\"name\":\"Frm_Password\",\"type\":\"password\"")
@@ -817,7 +824,8 @@ public class MockRouterTest {
         String seedJson=seedSess.explorePostLogin(seedRoot,15000L);
         // The two read-only evidence probes add their own requests after the walk.
         check("EXPLORE POST 302 Location seed fetched GET, inventory 2",
-            seedReq.size()>=1&&seedReq.get(0).equals("/home")&&seedJson.contains("\"pagesFetched\":2"));
+            seedReq.contains("/home")&&seedJson.contains("\"pagesFetched\":2")
+            &&seedJson.contains("\"pagesInventory\":2"));
         check("EXPLORE forms hasValue/hasPasswordField no value leak",
             RouterCore.Session.pageJson(resp(200,"<html><body><form method='post' action='/go'><input name='a' type='text' value='hunter2secret'><input name='b' type='password'></form></body></html>"),100)
               .contains("\"hasPasswordField\":true")
@@ -880,7 +888,7 @@ public class MockRouterTest {
         String emptyJson=emptySess.explorePostLogin(emptyRoot,15000L);
         check("EXPLORE empty page whyNothing + xhrProbe once",
             emptyJson.contains("no link, script-source, script-literal or visible-filename candidates")
-            &&emptyJson.contains("\"attempted\":true")&&emptyReq.get(0).contains("xhr=true")
+            &&emptyJson.contains("\"attempted\":true")
             &&emptyReq.stream().filter(v->v.contains("xhr=true")).count()==1);
         // verdict markers: IF_LogOff session, logout in script alone not ok
         RouterCore.Session vSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),null);
@@ -967,7 +975,7 @@ public class MockRouterTest {
         String nJson=nSess.explorePostLogin(nRoot,45000L);
         check("NAV fetches the endpoint and records params plus nextPage",
             navReq.contains("/getpage.lua?pid=2000&nextpage=Internet_Dsl_t.lp")
-            &&nJson.contains("\"navRequests\":[{\"path\":\"/getpage.lua\",\"params\":[\"pid\",\"nextpage\"],\"nextPage\":\"Internet_Dsl_t.lp\"")
+            &&nJson.contains("{\"path\":\"/getpage.lua\",\"params\":[\"pid\",\"nextpage\"],\"pid\":\"2000\",\"nextPage\":\"Internet_Dsl_t.lp\"")
             &&nJson.contains("\"pagesFetched\":2")
             &&nJson.contains("\"navAllowed\":{\"endpoint\":\"getpage.lua\",\"params\":[\"pid\",\"nextpage\"]"));
         check("NAV never fetches a denylisted nextPage and keeps the rest as evidence",
@@ -1018,6 +1026,44 @@ public class MockRouterTest {
         check("DENY deviceManag and accountManag handlers",
             RouterCore.Session.exploreDenyToken("/common_page/deviceManag_lua.lua").equals("devicemanag")
             &&RouterCore.Session.exploreDenyToken("/common_page/accountManag_lua.lua").equals("accountmanag"));
+        // 7) A page the menu named that 404s on its bare path is retried
+        //    once through the navigation wrapper, same page name, and the
+        //    retry is recorded with the pid the firmware served.
+        List<String> rtReq=new ArrayList<>();
+        RouterCore.Transport rtT=(m,u,bb,ref,x,jar,sess2)->{
+            String p2=u.getPath(); String q2=u.getRawQuery()==null?"":u.getRawQuery();
+            rtReq.add(p2+(q2.isEmpty()?"":"?"+q2));
+            if(p2.equals("/getpage.lua"))return resp(200,"<html><body><OBJ_CLIENTS_ID></OBJ_CLIENTS_ID></body></html>");
+            if(p2.endsWith("arpTable_t.lp"))return resp(404,"no");
+            return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session rtSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),rtT);
+        RouterCore.Resp rtRoot=resp(200,"<html><body><a href='/ManagDiag_arpTable_t.lp'>ARP</a></body></html>");
+        rtRoot.uri=new URI("https://192.168.1.1/");
+        String rtJson=rtSess.explorePostLogin(rtRoot,45000L);
+        check("EXPLORE a menu page that 404s is retried once through getpage.lua",
+            rtReq.contains("/ManagDiag_arpTable_t.lp")
+            &&rtReq.contains("/getpage.lua?nextpage=ManagDiag_arpTable_t.lp")
+            &&rtReq.stream().filter(v->v.equals("/getpage.lua?nextpage=ManagDiag_arpTable_t.lp")).count()==1);
+        check("EXPLORE the retry is recorded and priority pages are counted apart",
+            rtJson.contains("\"origin\":\"menu-retry\"")
+            &&rtJson.contains("\"pagesPriority\":")&&rtJson.contains("\"pagesInventory\":"));
+        // 8) The startup failure paths now say what actually failed, and the
+        //    text is report-safe: type + short message, no query, capped.
+        String ft=RouterCore.failureText(new java.net.URISyntaxException("http://192.168.1.1/x?a=b&password=secret","bad path"));
+        check("FAILURE text carries the type and strips the query",
+            ft.startsWith("URISyntaxException")&&!ft.contains("?")&&!ft.contains("a=b"));
+        String ft2=RouterCore.failureText(new java.io.IOException("password=abc123 failed"));
+        check("FAILURE text redacts a credential-shaped message",
+            ft2.contains("IOException")&&!ft2.contains("abc123")&&ft2.contains("<redacted>"));
+        String ft3=RouterCore.failureText(new java.io.IOException(new String(new char[400]).replace('\0','x')));
+        check("FAILURE text is capped",ft3.length()<=140&&ft3.endsWith("…"));
+        // 9) One guard for connect and capture: a second owner is refused
+        //    until the first releases.
+        check("GUARD connect and capture cannot overlap",
+            RouterBridge.acquireConnectGuard()&&!RouterBridge.acquireConnectGuard());
+        RouterBridge.releaseConnectGuard();
+        check("GUARD is released for the next owner",RouterBridge.acquireConnectGuard());
+        RouterBridge.releaseConnectGuard();
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);

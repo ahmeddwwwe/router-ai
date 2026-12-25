@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the background of the app dark screen so a cold start never flashes the platform default. -->
+    <color name="app_bg">#FF10181F</color>
+</resources>
