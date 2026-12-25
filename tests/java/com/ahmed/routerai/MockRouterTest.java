@@ -675,7 +675,7 @@ public class MockRouterTest {
             &&expJson.contains("\"security\":{\"cve\":\"CVE-2021-21735\"")
             &&expJson.contains("\"status\":\"affected\""));
         // cap 20
-        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<30;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
+        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<80;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
         List<String> capReq=new ArrayList<>();
         RouterCore.Transport capT2=(m,u,bb,ref,x,jar,sess2)->{capReq.add(u.getPath());return resp(200,"<html><body>ok</body></html>");};
         RouterCore.Session capSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
@@ -696,7 +696,7 @@ public class MockRouterTest {
         check("FIXTURE README G5 points to hardware proof",
             readFixture("tests/fixtures/README.md").contains("docs/hardware-proof.md")
             &&!readFixture("tests/fixtures/README.md").contains("بوابة G5 مفتوحة"));
-        check("EXPLORE cap 20 pages + queue",capJson.contains("\"pagesFetched\":20")&&capReq.size()<=19&&capJson.contains("سقف 20 صفحة")&&capJson.contains("\"queue\":"));
+        check("EXPLORE page cap 60 + queue",capJson.contains("\"pagesFetched\":60")&&capReq.size()<=59+6&&capJson.contains("سقف 60 صفحة")&&capJson.contains("\"queue\":"));
         // budget
         RouterCore.Session budSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
         int beforeBud=capReq.size();
@@ -815,8 +815,9 @@ public class MockRouterTest {
         RouterCore.Resp seedRoot=resp(200,"<html><body><input type='hidden' name='IF_LogOff'></body></html>");
         seedRoot.uri=new URI("https://192.168.1.1/"); seedRoot.location="/home";
         String seedJson=seedSess.explorePostLogin(seedRoot,15000L);
+        // The two read-only evidence probes add their own requests after the walk.
         check("EXPLORE POST 302 Location seed fetched GET, inventory 2",
-            seedReq.equals(List.of("/home"))&&seedJson.contains("\"pagesFetched\":2"));
+            seedReq.size()>=1&&seedReq.get(0).equals("/home")&&seedJson.contains("\"pagesFetched\":2"));
         check("EXPLORE forms hasValue/hasPasswordField no value leak",
             RouterCore.Session.pageJson(resp(200,"<html><body><form method='post' action='/go'><input name='a' type='text' value='hunter2secret'><input name='b' type='password'></form></body></html>"),100)
               .contains("\"hasPasswordField\":true")
@@ -879,7 +880,8 @@ public class MockRouterTest {
         String emptyJson=emptySess.explorePostLogin(emptyRoot,15000L);
         check("EXPLORE empty page whyNothing + xhrProbe once",
             emptyJson.contains("no link, script-source, script-literal or visible-filename candidates")
-            &&emptyJson.contains("\"attempted\":true")&&emptyReq.size()==1&&emptyReq.get(0).contains("xhr=true"));
+            &&emptyJson.contains("\"attempted\":true")&&emptyReq.get(0).contains("xhr=true")
+            &&emptyReq.stream().filter(v->v.contains("xhr=true")).count()==1);
         // verdict markers: IF_LogOff session, logout in script alone not ok
         RouterCore.Session vSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),null);
         RouterCore.Resp vOk=resp(200,"<html><body><input type='hidden' name='IF_LogOff' value='secretvalue99'></body></html>"); vOk.uri=new URI("https://192.168.1.1/");
@@ -930,6 +932,92 @@ public class MockRouterTest {
         check("EXPLORE query candidates recorded by name only and never fetched",
             qJson.contains("\"queryCandidates\":[\"/menu_view?type&tag&secret\"]")
             &&!qReq.contains("/menu_view")&&!qJson.contains("abc\""));
+        // 5) The one allowed navigation endpoint: getpage.lua with pid and
+        //    nextPage only; every other query path stays refused, and the
+        //    resolved nextPage passes the dangerous-path denylist.
+        check("NAV allows getpage.lua with pid and the firmware's nextpage",
+            RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=101&nextpage=ManagDiag_UsrCfgMgr_t.lp")).isEmpty()
+            &&RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?nextpage=root.lp")).isEmpty()
+            &&RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=2000&nextpage=Internet_Dsl_t.lp")).isEmpty());
+        check("NAV refuses every other query path and a bare endpoint",
+            !RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/menu_view?type=menuView")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua")).isEmpty());
+        check("NAV allows the firmware's Menu3Location menu-state hint",
+            RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=123&nextpage=ManagDiag_LogManag_t.lp&Menu3Location=0")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=123&nextpage=a.lp&Menu3Location=x")).isEmpty());
+        check("NAV refuses extra, malformed and escaping parameters",
+            !RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=2000&cmd=reboot")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=abc&nextPage=root.lp")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?nextpage=..%2Fetc%2Fpasswd")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=1&pid=2&nextPage=root.lp")).isEmpty());
+        check("NAV applies the denylist to the resolved nextPage",
+            !RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?nextpage=factory_reset.lp")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=1&nextpage=del_device.lp")).isEmpty()
+            &&!RouterCore.Session.navQueryReason(new URI("https://192.168.1.1/getpage.lua?pid=1&nextpage=reboot.lp")).isEmpty());
+        // 5b) End to end through the real queue: the endpoint is fetched,
+        //     its parameter names and resolved nextPage land in the report,
+        //     and a denylisted nextPage is never requested.
+        List<String> navReq=new ArrayList<>();
+        RouterCore.Transport nT=(m,u,bb,ref,x,jar,sess2)->{navReq.add(u.getPath()+(u.getRawQuery()==null?"":"?"+u.getRawQuery()));
+            return resp(200,"<html><body><table><tr><td>WAN</td></tr></table></body></html>");};
+        RouterCore.Session nSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),nT);
+        RouterCore.Resp nRoot=resp(200,"<html><body><a href='/getpage.lua?pid=2000&nextpage=Internet_Dsl_t.lp'>WAN</a>"
+            +"<a href='/getpage.lua?nextPage=factory_reset.lp'>Reset</a><a href='/status?x=1'>s</a></body></html>");
+        nRoot.uri=new URI("https://192.168.1.1/");
+        String nJson=nSess.explorePostLogin(nRoot,45000L);
+        check("NAV fetches the endpoint and records params plus nextPage",
+            navReq.contains("/getpage.lua?pid=2000&nextpage=Internet_Dsl_t.lp")
+            &&nJson.contains("\"navRequests\":[{\"path\":\"/getpage.lua\",\"params\":[\"pid\",\"nextpage\"],\"nextPage\":\"Internet_Dsl_t.lp\"")
+            &&nJson.contains("\"pagesFetched\":2")
+            &&nJson.contains("\"navAllowed\":{\"endpoint\":\"getpage.lua\",\"params\":[\"pid\",\"nextpage\"]"));
+        check("NAV never fetches a denylisted nextPage and keeps the rest as evidence",
+            !navReq.toString().contains("factory_reset.lp")
+            &&nJson.contains("مسار ممنوع في nextpage")
+            &&nJson.contains("\"/status?x\""));
+        // 6) Published-candidate probes: a page is kept only when its
+        //    documented marker is in the response; otherwise غير متاح.
+        List<String> prReq=new ArrayList<>();
+        RouterCore.Transport prT=(m,u,bb,ref,x,jar,sess2)->{
+            prReq.add(m+" "+u.getPath()+(u.getRawQuery()==null?"":"?"+u.getRawQuery()));
+            String p2=u.getPath();
+            if(p2.endsWith("internet_dsl_interface_lua.lua"))
+                return resp(200,"<ajax_response><OBJ_DSLINTERFACE_ID><Downstream_current_rate>48.1</Downstream_current_rate>"
+                    +"<Downstream_noise_margin>6.4</Downstream_noise_margin></OBJ_DSLINTERFACE_ID></ajax_response>","Content-Type","text/xml");
+            if(p2.endsWith("lanStatus_lua.lua"))
+                return resp(200,"<ajax_response><OBJ_ETH_ID><Status>Up</Status><LinkSpeed>1000</LinkSpeed></OBJ_ETH_ID></ajax_response>","Content-Type","text/xml");
+            String q2=u.getRawQuery()==null?"":u.getRawQuery();
+            if(q2.contains("Basic_clients_lua.lua"))
+                return resp(200,"<ajax_response><OBJ_CLIENTS_ID><MAC>AA:BB</MAC></OBJ_CLIENTS_ID></ajax_response>","Content-Type","text/xml");
+            if(q2.contains("Internet_WANInfo_lua.lua"))
+                return resp(200,"<ajax_response><OBJ_TOTALSPEED_ID><TotalUpRate>1</TotalUpRate></OBJ_TOTALSPEED_ID></ajax_response>","Content-Type","text/xml");
+            return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session prSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),prT);
+        RouterCore.Resp prRoot=resp(200,"<html><body>shell</body></html>"); prRoot.uri=new URI("https://192.168.1.1/");
+        String prJson=prSess.explorePostLogin(prRoot,45000L);
+        check("PROBE DSL chain opens the page first then the data handler",
+            prReq.toString().contains("GET /getpage.lua?pid=1002&nextpage=Internet_AdminInternetStatus_DSL_t.lp")
+            &&prReq.toString().contains("GET /common_page/internet_dsl_interface_lua.lua")
+            &&prJson.contains("\"dsl\":{\"attempted\":true")
+            &&prJson.contains("\"found\":true")
+            &&prJson.contains("\"Downstream_current_rate\":\"48.1\"")
+            &&prJson.contains("\"Downstream_noise_margin\":\"6.4\""));
+        check("PROBE LAN ports read as ports and named pages keep their markers",
+            prJson.contains("\"lanPorts\":{\"attempted\":true")
+            &&prJson.contains("\"LinkSpeed\":\"1000\"")
+            &&prJson.contains("{\"nextPage\":\"Basic_clients_lua.lua\",\"attempted\":true,\"status\":200,\"marker\":\"OBJ_CLIENTS_ID\",\"found\":true,\"origin\":\"published-candidate\"")
+            &&prJson.contains("\"marker\":\"OBJ_TOTALSPEED_ID\",\"found\":true"));
+        // Same probes with no marker anywhere: nothing is invented.
+        RouterCore.Transport prT2=(m,u,bb,ref,x,jar,sess2)->resp(200,"<html><body>no markers here</body></html>");
+        RouterCore.Session prSess2=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),prT2);
+        String prJson2=prSess2.explorePostLogin(prRoot,45000L);
+        check("PROBE without a marker stays غير متاح with no fields",
+            prJson2.contains("\"dsl\":{\"attempted\":true")&&prJson2.contains("\"found\":false")
+            &&!prJson2.contains("\"fields\":")
+            &&prJson2.contains("\"nextPage\":\"Basic_clients_lua.lua\",\"attempted\":true,\"status\":200,\"marker\":\"OBJ_CLIENTS_ID\",\"found\":false"));
+        // Setting-changing handlers are never executed by discovery.
+        check("DENY deviceManag and accountManag handlers",
+            RouterCore.Session.exploreDenyToken("/common_page/deviceManag_lua.lua").equals("devicemanag")
+            &&RouterCore.Session.exploreDenyToken("/common_page/accountManag_lua.lua").equals("accountmanag"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);

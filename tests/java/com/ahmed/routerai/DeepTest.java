@@ -27,6 +27,7 @@ public class DeepTest {
     static volatile String tokenBody = "<root>9876543210</root>"; // any root, digits token shape
     static volatile long scriptDelayMs = 0;
     static volatile String successPage = "<html><body><a>Logout</a> DSL WAN</body></html>";
+    static final java.util.List<String> navQueries = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     static volatile int postStatus = 200;
     static volatile String redirectTo = null;
 
@@ -66,6 +67,13 @@ public class DeepTest {
             x.sendResponseHeaders(302, -1); x.close(); return;
         }
         if (path.equals("/token.xml")) { send(x, 200, tokenBody); return; }
+        if (path.equals("/getpage.lua")) {
+            String rq = x.getRequestURI().getRawQuery();
+            navQueries.add(rq == null ? "" : rq);
+            send(x, 200, "<html><head><title>Device List</title></head><body><table><tr><th>MAC</th></tr>"
+                + "<tr><td>AA:BB:CC:DD:EE:FF</td></tr></table></body></html>");
+            return;
+        }
         send(x, 404, "no");
     }
 
@@ -186,6 +194,27 @@ public class DeepTest {
         successPage = "<html><body><a>Logout</a> DSL WAN<iframe src='/login/index.ghtml'></iframe></body></html>";
         r = run("admin", PW);
         check("D3 iframe login form never claims success", !r.verdict.equals("login-ok"));
+
+        // 5b. the one allowed navigation endpoint, over real HTTP: the
+        //     query is actually sent, the page is fetched, and a
+        //     denylisted nextPage is never requested.
+        navQueries.clear();
+        successPage = "<html><body><a>Logout</a> DSL WAN"
+            + "<a href='/getpage.lua?pid=2000&nextpage=Devices.lp'>Devices</a>"
+            + "<a href='/getpage.lua?nextPage=factory_reset.lp'>Reset</a>"
+            + "<a href='/status?x=1'>status</a></body></html>";
+        r = run("admin", PW);
+        check("NAV real HTTP login-ok with a nav link", r.verdict.equals("login-ok"));
+        check("NAV query really reached the server", navQueries.toString().contains("pid=2000&nextpage=Devices.lp"));
+        check("NAV denylisted nextPage never requested", !navQueries.toString().contains("factory_reset.lp"));
+        String navPost = r.postLoginJson == null ? "" : r.postLoginJson;
+        check("NAV report records the endpoint, params and nextPage",
+            navPost.contains("\"navAllowed\":{\"endpoint\":\"getpage.lua\",\"params\":[\"pid\",\"nextpage\"]")
+            && navPost.contains("\"nextPage\":\"Devices.lp\"")
+            && navPost.contains("\"pagesFetched\":2"));
+        check("NAV keeps other query paths as name-only evidence",
+            navPost.contains("\"queryCandidates\":") && navPost.contains("/status?x"));
+        successPage = "<html><body><a>Logout</a> DSL WAN</body></html>";
 
         // 6. redirect to another host -> rejected, nothing sent
         successPage = "<html><body><a>Logout</a> DSL WAN</body></html>";
