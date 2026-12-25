@@ -811,9 +811,12 @@ public final class RouterCore {
     /**
      * Sanitised fixture snippets from INLINE scripts only, around the login
      * keywords, so Ahmed/models can read the real firmware code shape.
-     * Long quoted literals, hex/base64 blobs, URL queries and values assigned
-     * to password/token/key/secret names are redacted; code structure,
-     * identifiers and short literals (field names, paths) are kept.
+     * Structural rule (D9): any quoted literal of 6+ chars assigned to a
+     * variable or property is redacted whatever its name, except protocol/
+     * path values (starting with '/'), a short allowlist
+     * (login/logout/submit/POST/GET/flogin) and numeric literals. Values for
+     * password/token/secret fields, long hex/base64 blobs and URL queries
+     * are also redacted; code structure and identifiers are kept.
      */
     static List<String> fixtureSnippets(String inline){
         List<String> out=new ArrayList<>();
@@ -847,9 +850,11 @@ public final class RouterCore {
             if(out.size()>=12)break;
             int[] sp=spans.get(i);
             String snip=s.substring(sp[0],Math.min(sp[1],sp[0]+caps.get(i))).replaceAll("\\s+"," ").trim();
-            // D9 restricted: redact literals only for password/token/secret
-            // fields, so useful values like addParameter('action','login')
-            // stay readable in the fixture snippet.
+            // D9 structural rule first (any variable/property name), with
+            // narrow protocol/path/allowlist/numeric exceptions, so useful
+            // values like addParameter('action','login') stay readable while
+            // var p='hunter2secret' cannot leak under an innocuous name.
+            snip=redactStructuralLiterals(snip);
             snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|token|secret)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
             snip=snip.replaceAll("(?i)(?<![\\w$])([\\w$]*(?:password|token|secret)[\\w$]*\\s*[:=]\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
             snip=snip.replaceAll("[\"'][A-Za-z0-9+/=_-]{32,}[\"']","'[REDACTED-LONG]'");
@@ -857,6 +862,32 @@ public final class RouterCore {
             if(!out.contains(snip))out.add(snip);
         }
         return out;
+    }
+    // D9: redact quoted literals of 6+ chars assigned to any variable or
+    // property (var/let/const x=, x=, obj.x=, obj['x']=), whatever the name.
+    // Exceptions keep protocol shape readable: values starting with '/'
+    // (paths), the short allowlist below, and numeric literals.
+    private static final java.util.Set<String> FIXTURE_LITERAL_ALLOWLIST=
+        new java.util.HashSet<>(java.util.Arrays.asList(
+            "login","logout","submit","post","get","flogin"));
+    static String redactStructuralLiterals(String snip){
+        Pattern p=Pattern.compile(
+            "(?<![\\w$=!<>])((?:(?:var|let|const)\\s+)?[A-Za-z_$][\\w$]*"
+            +"(?:\\s*\\.\\s*[A-Za-z_$][\\w$]*|\\s*\\[\\s*[\"'][^\"']*[\"']\\s*\\])*"
+            +"\\s*=(?!=)\\s*)([\"'])((?:\\\\.|(?!\\2).)*)\\2");
+        Matcher m=p.matcher(snip);
+        StringBuffer sb=new StringBuffer();
+        while(m.find()){
+            String value=m.group(3);
+            boolean keep=value.length()<6
+                ||value.startsWith("/")
+                ||FIXTURE_LITERAL_ALLOWLIST.contains(value.toLowerCase(java.util.Locale.ROOT))
+                ||value.matches("[+-]?(\\d+\\.?\\d*|\\.\\d+)");
+            m.appendReplacement(sb,Matcher.quoteReplacement(
+                keep?m.group(0):m.group(1)+"'[REDACTED]'"));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
     static String stripComments(String s){
         StringBuilder out=new StringBuilder(); int i=0; char quote=0;
