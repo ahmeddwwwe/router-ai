@@ -614,3 +614,12 @@ bdi{unicode-bidi:isolate}
 .status-line{display:flex;gap:10px;align-items:center;font-weight:700}
 .status-dot{width:12px;height:12px;border-radius:50%;background:var(--warn,#e17103);flex:none}
 .status-dot.ok{background:var(--ok,#1a9e6b)}
+
+/* Firmware CVE verdict card (post-login) */
+.firmware-security{margin-top:14px;padding:16px;border:2px solid var(--border);border-radius:16px;display:grid;gap:8px;overflow-wrap:anywhere}
+.firmware-security.hidden{display:none}
+.firmware-security.affected{border-color:var(--danger,#c0392b)}
+.firmware-security.gap,.firmware-security.unproven{border-color:var(--warn,#e17103)}
+.firmware-security.fixed{border-color:var(--ok,#1a9e6b)}
+.firmware-security p{margin:0}
+.firmware-security a{color:var(--accent-text);overflow-wrap:anywhere}

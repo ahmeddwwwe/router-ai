@@ -726,6 +726,25 @@ function mergeDiagnosticSteps(stageSteps, finalSteps) {
     return Object.assign(base, { at: new Date().toISOString(), atSource: "received" });
   });
 }
+
+const CVE_SOURCE = "https://minanagehsalalma.github.io/cve-2021-21735-zte-zxhn-h168n-admin-compromise/";
+/* CVE-2021-21735 verdict from the full EG1T build only: affected
+   EG1T1..4, fixed EG1T10+, EG1T5..9 is an evidence gap (never
+   called safe), anything else unproven. */
+function firmwareSecurity(build) {
+  const b = String(build == null ? "" : build).trim();
+  const m = b.match(/^V(\d+)\.(\d+)\.(\d+)_EG1T(\d+)_(\w+)$/);
+  let status = "unproven";
+  if (m) {
+    const n = parseInt(m[4], 10);
+    if (n >= 1 && n <= 4) status = "affected";
+    else if (n >= 10) status = "fixed";
+    else if (n >= 5 && n <= 9) status = "gap";
+  }
+  return { cve: "CVE-2021-21735", build: b, status,
+    affectedAt: "V3.5.0_EG1T4_TE and earlier", fixedIn: "V3.5.0_EG1T10_ETS",
+    source: CVE_SOURCE };
+}
 function buildDiagnosticReport(attempt, meta) {
   const a = attempt || {}, m = meta || {};
   const clean = (v, limit) => stripDiagnosticSecrets(v == null ? "" : v).slice(0, limit || 2000);
@@ -765,10 +784,12 @@ function buildDiagnosticReport(attempt, meta) {
   const pl = (a.postLogin && typeof a.postLogin === "object") ? a.postLogin : {};
   const cleanPath = (v) => clean(String(v == null ? "" : v).split("?")[0]);
   const cleanFields = (arr) => (Array.isArray(arr) ? arr : []).slice(0, 50)
-    .map((f) => ({ name: clean(f && f.name || ""), type: clean(f && f.type || "") }));
+    .map((f) => ({ name: clean(f && f.name || ""), type: clean(f && f.type || ""),
+        hasValue: !!(f && f.hasValue) }));
   const postLogin = {
     firmware: clean(pl.firmware || ""), firmwareSource: cleanPath(pl.firmwareSource || ""),
     firmwareEvidence: clean(pl.firmwareEvidence || "", 500),
+    security: firmwareSecurity(clean(pl.firmware || "")),
     pagesFetched: Number.isInteger(pl.pagesFetched) ? pl.pagesFetched : 0,
     budgetMs: Number.isInteger(pl.budgetMs) ? pl.budgetMs : null,
     budgetStop: pl.budgetStop === true,
@@ -780,8 +801,16 @@ function buildDiagnosticReport(attempt, meta) {
       contentType: clean(x && x.contentType || ""), title: clean(x && x.title || ""),
       tables: Number.isInteger(x && x.tables) ? x.tables : 0,
       rows: Number.isInteger(x && x.rows) ? x.rows : 0,
+      structure: (() => { const st = (x && x.structure) || {};
+        const num = (v) => Number.isInteger(v) ? v : 0;
+        return { frameset: num(st.frameset), frames: num(st.frames),
+          iframes: num(st.iframes), anchors: num(st.anchors),
+          scripts: num(st.scripts), metaRefresh: num(st.metaRefresh) }; })(),
+      linksFound: Number.isInteger(x && x.linksFound) ? x.linksFound : 0,
+      guessNote: "heuristic-from-labels",
       forms: (Array.isArray(x && x.forms) ? x.forms : []).slice(0, 10).map((f) => ({
         action: cleanPath(f && f.action || ""), method: clean(f && f.method || ""),
+        hasPasswordField: !!(f && f.hasPasswordField),
         fields: cleanFields(f && f.fields) })),
       tablesDetail: (Array.isArray(x && x.tablesDetail) ? x.tablesDetail : []).slice(0, 10).map((t) => ({
         rows: Number.isInteger(t && t.rows) ? t.rows : 0,
@@ -810,6 +839,7 @@ function buildDiagnosticReport(attempt, meta) {
     attempt: { startedAt: a.startedAt || null, finishedAt: a.finishedAt || null,
       attemptId: clean(a.attemptId == null ? "" : a.attemptId), verdict, detail, steps, failedChecks, fields, sentFields, fieldNames, verdictMarkers },
     postLogin,
+    security: postLogin.security,
     activityLog: (() => { const src=(m.activity&&Array.isArray(m.activity.entries))?m.activity:(a.activity||{entries:[],dropped:0});
       const all=Array.isArray(src.entries)?src.entries:[];
       const kept=all.slice(-MAX_ACTIVITY).map((e)=>({at:e.at||receivedAt,atSource:e.at?"recorded":"received",attemptId:clean(e.attemptId==null?"":e.attemptId),type:clean(e.type||"event"),label:clean(e.label||""),detail:clean(e.detail||"",1000),path:cleanActivityPath(e.path||""),method:clean(e.method||""),status:Number.isInteger(e.status)?e.status:null,durationMs:isNum(e.durationMs)?Math.round(e.durationMs):null,bytes:isNum(e.bytes)?Math.round(e.bytes):null}));
@@ -865,7 +895,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateQuotaInput, validateDeviceQuotaInput, pickProvider, strangerDecision,
     diagnoseSlow, formatGB, formatMbps, CAPABILITIES, clamp, isNum,
     defaultState, sanitizeState, parseSavedState, serializeState,
-    generateDemoPassword, redactSecrets, appendActivity, appendRouterActivity, MAX_ACTIVITY, buildDiagnosticReport, serializeDiagnosticReport, mergeDiagnosticSteps, stripDiagnosticSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
+    generateDemoPassword, redactSecrets, appendActivity, appendRouterActivity, MAX_ACTIVITY, buildDiagnosticReport, serializeDiagnosticReport, firmwareSecurity, CVE_SOURCE, mergeDiagnosticSteps, stripDiagnosticSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
   };
 }
 
@@ -1601,6 +1631,7 @@ if (typeof document !== "undefined") {
         <section class="post-login" id="postLoginData" aria-label="بيانات الراوتر بعد الدخول">
           <h3>بيانات الراوتر بعد الدخول</h3>
           <p class="muted" id="postLoginBody">غير متاح — لسه ما حصلش دخول ناجح وجرد صفحات ما بعد الدخول.</p>
+          <div class="firmware-security hidden" id="firmwareSecurity" role="alert"></div>
         </section>
         <details class="conn-details"><summary>تفاصيل تقنية آمنة</summary><p id="connDetails">مفيش تشخيص لسه. التشخيص بيظهر أسماء الحقول والمسارات بس، من غير كلمة مرور أو توكن أو كوكيز.</p></details>
         <div class="conn-actions">
@@ -1871,6 +1902,40 @@ if (typeof document !== "undefined") {
             (pages.length ? " | " + pages.map((x) => x.path + " (HTTP " + x.status + (x.title ? "، " + x.title : "") + ")").join("؛ ") : "") +
             " | الأجهزة المتصلة: غير متاح — لسه ما شفناش صفحة الأجهزة المتصلة على الفيرموير ده.";
         } else plEl.textContent = "غير متاح — لسه ما حصلش دخول ناجح وجرد صفحات ما بعد الدخول.";
+        const secEl = $("#firmwareSecurity");
+        if (secEl) {
+          if (res && res.verdict === "login-ok") {
+            const sec = firmwareSecurity(pl.firmware || "");
+            secEl.className = "firmware-security " + sec.status;
+            secEl.textContent = "";
+            const title = document.createElement("strong");
+            const line1 = document.createElement("p");
+            const line2 = document.createElement("p");
+            if (sec.status === "affected") {
+              title.textContent = "الفيرموير: " + sec.build + " — متأثر بـCVE-2021-21735";
+              line1.textContent = "الثغرة بتسرّب بيانات PPPoE واسم الشبكة وباسورد الواي فاي من غير تسجيل دخول.";
+              line2.textContent = "حدّث الفيرموير من WE؛ النسخة اللي بتصلحه V3.5.0_EG1T10_ETS أو أحدث.";
+            } else if (sec.status === "fixed") {
+              title.textContent = "الفيرموير: " + sec.build + " — مصلَّح من CVE-2021-21735 حسب المصدر";
+              line1.textContent = "المصدر بيقول الإصلاح في V3.5.0_EG1T10_ETS، ونسختك أحدث من كده أو زيها.";
+            } else if (sec.status === "gap") {
+              title.textContent = "الفيرموير: " + sec.build + " — فجوة دليل في CVE-2021-21735";
+              line1.textContent = "المصدر يثبت التأثر لحد EG1T4 والإصلاح في EG1T10، فمش هنقول مأمّن ولا متأثر لنسختك.";
+              line2.textContent = "الأأمن تحدّث الفيرموير من WE لنسخة V3.5.0_EG1T10_ETS أو أحدث.";
+            } else {
+              title.textContent = "حالة CVE-2021-21735 غير مثبتة";
+              line1.textContent = sec.build
+                ? "الـbuild الظاهر (" + sec.build + ") مش مطابق لنمط EG1T الكامل، فمش هنحكم عليه."
+                : "build الفيرموير الكامل ما ظهرش في الصفحات اللي اتفحصت، فمش هنحكم من غير دليل.";
+            }
+            const src = document.createElement("a");
+            src.href = sec.source; src.target = "_blank"; src.rel = "noopener noreferrer";
+            src.textContent = "مصدر CVE-2021-21735";
+            secEl.append(title, line1);
+            if (line2.textContent) secEl.append(line2);
+            secEl.append(src);
+          } else { secEl.className = "firmware-security hidden"; secEl.textContent = ""; }
+        }
       }
       const det = $("#connDetails"); if (det) det.textContent = steps.join(" ");
       const st = $("#connStage"); if (st) st.textContent = "المرحلة: خلصت المحاولة";
