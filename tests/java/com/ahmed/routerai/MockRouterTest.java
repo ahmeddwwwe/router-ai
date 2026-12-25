@@ -565,25 +565,25 @@ public class MockRouterTest {
         try{ readFixture("tests/fixtures/does-not-exist.html"); }
         catch(IllegalStateException e){ fixtureLoud=e.getMessage().contains("FIXTURE MISSING"); }
         check("D1 fixture missing fails loudly, no skip",fixtureLoud);
-        // Diagnostic export path: same redact/assert as backup, extended.
-        String diag="{\"verdict\":\"unknown-form\",\"detail\":\"password=hunter2secret token=tok12345 cookie=sess99 "
+        // Diagnostic export path: JS redacts values before stringify;
+        // native JsonCheck + assertNoSecrets only refuse, never modify.
+        String diag="{\"verdict\":\"unknown-form\",\"detail\":\"password=hunter2secret "
             +"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
             +"http://192.168.1.1/login?session=xyz Frm_Username\"}";
-        String cleanDiag=RouterBridge.redactExport(diag);
-        check("DIAG exported report has no secret/hash/url-query",
-            !cleanDiag.contains("hunter2secret")&&!cleanDiag.contains("tok12345")&&!cleanDiag.contains("sess99")
-            &&!cleanDiag.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-            &&!cleanDiag.contains("session=xyz")&&cleanDiag.contains("Frm_Username")
-            &&RouterBridge.assertNoSecrets(cleanDiag));
-        check("DIAG assert rejects unredacted secret",!RouterBridge.assertNoSecrets(diag));
+        check("DIAG assert rejects unredacted secret/hash/url-query",!RouterBridge.assertNoSecrets(diag));
+        String cleanDiag="{\"verdict\":\"unknown-form\",\"detail\":\"password=<redacted>، action:hidden، Frm_Password:password.\"}";
+        check("DIAG redacted report passes assert and strict JSON",
+            RouterBridge.assertNoSecrets(cleanDiag)&&JsonCheck.isValid(cleanDiag));
         String fieldList="حقول: IF_LogOff:hidden, Frm_Username:text, Frm_Password:password, FakePasPassword:password.";
-        String activityDiag="{\"activityLog\":{\"cap\":500,\"dropped\":2,\"entries\":[{\"label\":\"password=hunter2secret\",\"detail\":\"token=tok12345 cookie=sess99 http://192.168.1.1/login?session=xyz\"}]}}";
-        String cleanActivity=RouterBridge.redactExport(activityDiag);
-        check("DIAG activity log section has no secret/hash/url-query",
-            !cleanActivity.contains("hunter2secret")&&!cleanActivity.contains("tok12345")&&!cleanActivity.contains("sess99")
-            &&!cleanActivity.contains("session=xyz")&&RouterBridge.assertNoSecrets(cleanActivity));
-        check("DIAG field name:type list survives native redaction",
-            RouterBridge.redactExport(fieldList).equals(fieldList)&&RouterBridge.assertNoSecrets(fieldList));
+        check("DIAG field name:type list passes assert (arabic/latin commas)",
+            RouterBridge.assertNoSecrets(fieldList)
+            &&RouterBridge.assertNoSecrets("Username:hidden، Password:hidden، action:hidden، _sessionTOKEN:hidden."));
+        check("JSONCHECK raw newline in string invalid",!JsonCheck.isValid("{\"a\":\"x\ny\"}"));
+        check("JSONCHECK closed string with escapes valid",JsonCheck.isValid("{\"a\":\"x\\n\\\"y\\\\\",\"b\":[1,-2.5e3,true,null]}"));
+        check("JSONCHECK truncated payload invalid",!JsonCheck.isValid("{\"a\":\"x\""));
+        check("JSONCHECK trailing comma invalid",!JsonCheck.isValid("{\"a\":1,}")&&!JsonCheck.isValid("[1,]"));
+        check("JSONCHECK unclosed string at end invalid (report bug)",
+            !JsonCheck.isValid("{\"message\":\"Password:<redacted> action:hidden},"));
         // Capture: GET-only, sanitised, no password/token values.
         boolean[] capPosted={false};
         RouterCore.Transport capT=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
@@ -659,7 +659,7 @@ public class MockRouterTest {
           return resp(404,"");};
         RouterCore.Session expSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),expT);
         RouterCore.Resp expRoot=resp(200,synth); expRoot.uri=new URI("https://192.168.1.1/");
-        String expJson=expSess.explorePostLogin(expRoot,8000L);
+        String expJson=expSess.explorePostLogin(expRoot,15000L);
         check("EXPLORE GET-only same-origin no-query dangerous skipped firmware labelled",
             expReq.stream().allMatch(x->x.startsWith("GET "))
             &&!expReq.toString().contains("reboot")&&!expReq.toString().contains("reset")
@@ -669,19 +669,76 @@ public class MockRouterTest {
             &&expJson.contains("مسار ممنوع: reboot")&&expJson.contains("مسار ممنوع: reset")
             &&expJson.contains("\"tables\":1")&&expJson.contains("\"rows\":2")
             &&expJson.contains("\"title\":\"Status\"")&&!expReq.toString().contains("too-deep"));
-        // cap 12
-        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<20;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
+        // cap 20
+        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<30;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
         List<String> capReq=new ArrayList<>();
         RouterCore.Transport capT2=(m,u,bb,ref,x,jar,sess2)->{capReq.add(u.getPath());return resp(200,"<html><body>ok</body></html>");};
         RouterCore.Session capSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
         RouterCore.Resp capRoot=resp(200,expManyLinks.toString()); capRoot.uri=new URI("https://192.168.1.1/");
-        String capJson=capSess.explorePostLogin(capRoot,8000L);
-        check("EXPLORE cap 12 pages",capJson.contains("\"pagesFetched\":12")&&capReq.size()<=11&&capJson.contains("سقف 12 صفحة"));
+        String capJson=capSess.explorePostLogin(capRoot,15000L);
+        check("EXPLORE cap 20 pages + queue",capJson.contains("\"pagesFetched\":20")&&capReq.size()<=19&&capJson.contains("سقف 20 صفحة")&&capJson.contains("\"queue\":"));
         // budget
         RouterCore.Session budSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
         int beforeBud=capReq.size();
         String budJson=budSess.explorePostLogin(expRoot,0L);
-        check("EXPLORE budget stops",budJson.contains("وقفنا عند حد الميزانية")&&capReq.size()==beforeBud);
+        check("EXPLORE budget stops budgetStop+queue",budJson.contains("وقفنا عند حد الميزانية")&&budJson.contains("\"budgetStop\":true")&&budJson.contains("\"queue\":[\"/")&&capReq.size()==beforeBud);
+        // Priority + inventory detail + JSON/XML preview (synthetic).
+        List<String> priReq=new ArrayList<>();
+        RouterCore.Transport priT=(m,u,bb,ref,x,jar,sess2)->{String pp=u.getPath();priReq.add(pp);
+          if(pp.equals("/devices"))return resp(200,"<html><head><title>Devices</title></head><body><table><tr><th>MAC</th><th>IP</th></tr><tr><td>AA:BB:CC:DD:EE:FF</td><td>192.168.1.9</td></tr></table><form method='post' action='/go?x=1'><input name='Frm_Password' type='password' value='hunter2secret'></form><a href='/wan'>WAN page</a></body></html>");
+          if(pp.equals("/wan"))return resp(200,"{\"wan\":{\"password\":\"hunter2secret\",\"ip\":\"1.2.3.4\"}}","Content-Type","application/json");
+          if(pp.equals("/dsl"))return resp(200,"<?xml version='1.0'?><dsl><snr>9</snr></dsl>","Content-Type","text/xml");
+          if(pp.equals("/wifi"))return resp(200,"<html><body>WLAN SSID Home channel 6</body></html>");
+          return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session priSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),priT);
+        RouterCore.Resp priRoot=resp(200,"<html><body><a href='/wifi'>wifi</a><a href='/dsl'>dsl</a><a href='/wan'>wan</a><a href='/devices'>devices</a><a href='/other'>other</a></body></html>");
+        priRoot.uri=new URI("https://192.168.1.1/");
+        String priJson=priSess.explorePostLogin(priRoot,15000L);
+        check("EXPLORE priority devices>wan>dsl>wifi",
+            priReq.size()>=4&&priReq.get(0).equals("/devices")&&priReq.get(1).equals("/wan")
+            &&priReq.get(2).equals("/dsl")&&priReq.get(3).equals("/wifi"));
+        check("EXPLORE forms/tables/links/looksLike evidence sanitised",
+            priJson.contains("\"forms\":[{\"action\":\"/go\",\"method\":\"POST\"")
+            &&priJson.contains("\"name\":\"Frm_Password\",\"type\":\"password\"")
+            &&priJson.contains("\"tablesDetail\":[{\"rows\":2,\"cols\":2,\"headers\":[\"MAC\",\"IP\"]}]")
+            &&priJson.contains("\"links\":[{\"path\":\"/wan\",\"kind\":\"a\"")
+            &&priJson.contains("\"kind\":\"devices\",\"heuristic\":true")
+            &&priJson.contains("mac-address")&&!priJson.contains("hunter2secret"));
+        check("EXPLORE JSON/XML preview keys sanitised",
+            priJson.contains("\"dataKind\":\"json\"")&&priJson.contains("\"dataKeys\":[\"wan\",\"password\",\"ip\"]")
+            &&priJson.contains("\"dataKind\":\"xml\"")&&priJson.contains("\"dataKeys\":\"dsl\"")
+            &&!priJson.contains("hunter2secret")&&JsonCheck.isValid(priJson));
+        check("EXPLORE textPreview 600 cap",
+            RouterCore.Session.pageJson(resp(200,"<html><body>"+"x ".repeat(500)+"</body></html>"),1000).contains("\"textPreview\":\""+"x ".repeat(300)+"\""));
+        // Structured fields + sentFields + attemptId / activity clearing.
+        RouterCore.beginAttempt();
+        RouterCore.recordRouterActivity("GET",new URI("https://192.168.1.1/"),200,5,10);
+        int actBefore=RouterCore.routerActivityJson().size();
+        String firstAttempt=RouterCore.currentAttemptId;
+        RouterCore.beginAttempt();
+        check("ACTIVITY cleared at attempt start, new attemptId",
+            actBefore==1&&RouterCore.routerActivityJson().isEmpty()
+            &&!RouterCore.currentAttemptId.equals(firstAttempt));
+        RouterCore.Session fldSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"admin","pw",null,new ArrayList<>(),null);
+        fldSess.formFields.addAll(List.of(
+            new RouterCore.Field("IF_LogOff","0","hidden",false,false),
+            new RouterCore.Field("_LuQUID_AccessDeviceRadio3","1","radio",false,false),
+            new RouterCore.Field("Frm_Username","","text",false,false),
+            new RouterCore.Field("Frm_Password","","password",false,false),
+            new RouterCore.Field("FakePasPassword","","password",false,false)));
+        fldSess.sentFields.addAll(List.of(
+            new RouterCore.Field("Username","admin","hidden",false,false),
+            new RouterCore.Field("Password","hashvalue","hidden",false,false),
+            new RouterCore.Field("action","login","hidden",false,false),
+            new RouterCore.Field("_sessionTOKEN","tokvalue","hidden",false,false)));
+        RouterCore.Result fldR=fldSess.done("login-ok","ok");
+        check("FIELDS structured five+action, sentFields names only, no values",
+            fldR.fieldsJson.contains("\"name\":\"IF_LogOff\",\"type\":\"hidden\"")
+            &&fldR.fieldsJson.contains("\"name\":\"Frm_Password\",\"type\":\"password\"")
+            &&fldR.fieldsJson.contains("\"name\":\"action\",\"type\":\"hidden\"")
+            &&fldR.sentFieldsJson.equals("[\"Username\",\"Password\",\"action\",\"_sessionTOKEN\"]")
+            &&!fldR.fieldsJson.contains("hashvalue")&&!fldR.fieldsJson.contains("tokvalue")
+            &&fldR.attemptId.equals(RouterCore.currentAttemptId)&&JsonCheck.isValid(fldR.fieldsJson));
         check("FIRMWARE pattern + labelled evidence",
             RouterCore.Session.firmwareEvidence("<p>Firmware Version V3.5.0_EG1T10_ETS</p>")[0].equals("V3.5.0_EG1T10_ETS")
             &&RouterCore.Session.firmwareEvidence("<p>build V3.5.0_EG1T4_TE here</p>")[0].equals("V3.5.0_EG1T4_TE")
