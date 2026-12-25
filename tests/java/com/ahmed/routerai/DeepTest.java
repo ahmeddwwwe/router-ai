@@ -125,7 +125,8 @@ public class DeepTest {
             return; // unreachable
         }
         srv.createContext("/", new HttpHandler() { public void handle(HttpExchange x) throws IOException { DeepTest.handle(x); } });
-        srv.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4));
+        java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(4);
+        srv.setExecutor(pool);
         srv.start();
         PORT = srv.getAddress().getPort();
         final String PW = "p@ss word 42";
@@ -198,8 +199,9 @@ public class DeepTest {
         System.out.println("BUDGET message=" + r.detail);
         scriptDelayMs = 0; scriptCount = 1;
 
-        srv.stop(0);
+srv.stop(0); pool.shutdownNow(); // non-daemon pool otherwise keeps JVM alive ~60s
         System.out.println("DeepTest: " + pass + " passed, " + fail + " failed");
         if (fail > 0) { System.out.println("FAILURES: " + fails); System.exit(1); }
+        System.exit(0);
     }
 }

@@ -554,6 +554,36 @@ public class MockRouterTest {
         try{ readFixture("tests/fixtures/does-not-exist.html"); }
         catch(IllegalStateException e){ fixtureLoud=e.getMessage().contains("FIXTURE MISSING"); }
         check("D1 fixture missing fails loudly, no skip",fixtureLoud);
+        // Diagnostic export path: same redact/assert as backup, extended.
+        String diag="{\"verdict\":\"unknown-form\",\"detail\":\"password=hunter2secret token=tok12345 cookie=sess99 "
+            +"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+            +"http://192.168.1.1/login?session=xyz Frm_Username\"}";
+        String cleanDiag=RouterBridge.redactExport(diag);
+        check("DIAG exported report has no secret/hash/url-query",
+            !cleanDiag.contains("hunter2secret")&&!cleanDiag.contains("tok12345")&&!cleanDiag.contains("sess99")
+            &&!cleanDiag.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            &&!cleanDiag.contains("session=xyz")&&cleanDiag.contains("Frm_Username")
+            &&RouterBridge.assertNoSecrets(cleanDiag));
+        check("DIAG assert rejects unredacted secret",!RouterBridge.assertNoSecrets(diag));
+        // Capture: GET-only, sanitised, no password/token values.
+        boolean[] capPosted={false};
+        RouterCore.Transport capT=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if("POST".equals(m))capPosted[0]=true;
+          if(pp.equals("/"))return resp(200,"<html><head><title>ZXHN H168N V3.5</title></head><body>"
+            +"<form method='post' action=''><input name='Frm_Username' value='admin'>"
+            +"<input type='password' name='Frm_Password' value='hunter2secret'>"
+            +"<input type='password' name='FakePasPassword'></form>"
+            +"<script>var p='hunter2secret';function g_loginToken(xml){var xmlObj=$(xml).text();"
+            +"var Password=$('#Frm_Password').val();var SHA256Password=sha256(Password+xmlObj);}</script>"
+            +"<script src='/js/a.js'></script></body></html>");
+          if(pp.equals("/js/a.js"))return resp(200,"var u='/function_module/login_module/login_page/logintoken_lua.lua';");
+          if(pp.contains("logintoken"))return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>");
+          return resp(404,""); };
+        String cap=RouterCore.captureTo(new URI("http://192.168.1.1/"),null,capT);
+        check("CAPTURE sanitised no secrets, no POST, token structure only",
+            !capPosted[0]&&!cap.contains("hunter2secret")&&!cap.contains("tok12345")
+            &&cap.contains("ZXHN H168N V3.5")&&cap.contains("Frm_Username:text")
+            &&cap.contains("g_loginToken")&&cap.contains("value=<redacted>"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
