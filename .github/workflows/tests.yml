@@ -11,13 +11,13 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - run: node tests/run-tests.js
       - run: node tests/user-advanced-test.js
-      - uses: android-actions/setup-android@v3
-      - name: MockRouterTest
-        env:
-          ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-34/android.jar
+      - name: Android platform jar
         run: |
-          sdkmanager 'platforms;android-34' >/dev/null
-          JAVA_HOME=$JAVA_HOME_17_X64 bash tests/run-java-tests.sh
+          curl -sL -o "$RUNNER_TEMP/p34.zip" https://dl.google.com/android/repository/platform-34-ext7_r03.zip
+          unzip -q "$RUNNER_TEMP/p34.zip" -d "$RUNNER_TEMP/p34"
+          echo "ANDROID_JAR=$RUNNER_TEMP/p34/android-34/android.jar" >> "$GITHUB_ENV"
+      - name: MockRouterTest
+        run: bash tests/run-java-tests.sh
   deep:
     runs-on: ubuntu-latest
     needs: fast
