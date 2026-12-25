@@ -828,7 +828,7 @@ for (const [name, ok] of [
     fixtureReadme.includes("2026-12-25") && fixtureReadme.includes("ZXHN H168N V3.5") &&
     fixtureHtml.includes("التقاط حقيقي") && fixtureScripts.includes("التقاط حقيقي") &&
     fixtureReadme.includes("التقاط حقيقي من راوتر أحمد") && fixtureReadme.includes("ملغاة كمصدر") &&
-    fixtureReadme.includes("G5 مفتوحة")],
+    fixtureReadme.includes("docs/hardware-proof.md") && !fixtureReadme.includes("بوابة G5 مفتوحة")],
   ["D2 classify reclassifies Frm_Password", routerCore.includes("isFrmPasswordExpr") &&
     routerCore.includes('sf.kind="hash"') && routerCore.includes("frmPasswordHashWritten") &&
     routerCore.includes("literalVars")],
