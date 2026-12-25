@@ -656,6 +656,8 @@ public class MockRouterTest {
           if(pp.equals("/status"))return resp(200,"<html><head><title>Status</title></head><body>Software Version: V3.5.0_EG1T4_TE <table><tr><td>DSL</td></tr><tr><td>WAN</td></tr></table><a href='/deep'>Deep</a></body></html>");
           if(pp.equals("/menu"))return resp(200,"<html><head><title>Menu</title></head><body>Menu</body></html>");
           if(pp.equals("/deep"))return resp(200,"<html><body>Deep <a href='/too-deep'>Too</a></body></html>");
+          if(pp.equals("/too-deep"))return resp(200,"<html><body>Depth3 <a href='/way-too-deep'>WayTooDeep</a></body></html>");
+          if(pp.equals("/way-too-deep"))return resp(200,"<html><body>Depth4 must not be fetched</body></html>");
           return resp(404,"");};
         RouterCore.Session expSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),expT);
         RouterCore.Resp expRoot=resp(200,synth); expRoot.uri=new URI("https://192.168.1.1/");
@@ -668,7 +670,10 @@ public class MockRouterTest {
             &&expJson.contains("خارج الأصل")&&expJson.contains("فيه query")
             &&expJson.contains("مسار ممنوع: reboot")&&expJson.contains("مسار ممنوع: reset")
             &&expJson.contains("\"tables\":1")&&expJson.contains("\"rows\":2")
-            &&expJson.contains("\"title\":\"Status\"")&&!expReq.toString().contains("too-deep"));
+            &&expJson.contains("\"title\":\"Status\"")
+            &&expReq.toString().contains("/too-deep")&&!expReq.toString().contains("/way-too-deep")
+            &&expJson.contains("\"security\":{\"cve\":\"CVE-2021-21735\"")
+            &&expJson.contains("\"status\":\"affected\""));
         // cap 20
         StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<30;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
         List<String> capReq=new ArrayList<>();
@@ -758,6 +763,123 @@ public class MockRouterTest {
             RouterCore.Session.firmwareEvidence("<p>Firmware Version V3.5.0_EG1T10_ETS</p>")[0].equals("V3.5.0_EG1T10_ETS")
             &&RouterCore.Session.firmwareEvidence("<p>build V3.5.0_EG1T4_TE here</p>")[0].equals("V3.5.0_EG1T4_TE")
             &&RouterCore.Session.firmwareEvidence("<p>nothing</p>")[0].isEmpty());
+        // CVE-2021-21735 build verdict: affected/fixed/gap/unproven.
+        check("CVE firmware security statuses",
+            RouterCore.Session.firmwareSecurityStatus("V3.5.0_EG1T2_TE").equals("affected")
+            &&RouterCore.Session.firmwareSecurityStatus("V3.5.0_EG1T4_TE").equals("affected")
+            &&RouterCore.Session.firmwareSecurityStatus("V3.5.0_EG1T10_ETS").equals("fixed")
+            &&RouterCore.Session.firmwareSecurityStatus("V3.5.0_EG1T12_ETS").equals("fixed")
+            &&RouterCore.Session.firmwareSecurityStatus("V3.5.0_EG1T7_TE").equals("gap")
+            &&RouterCore.Session.firmwareSecurityStatus("V3.5").equals("unproven")
+            &&RouterCore.Session.firmwareSecurityStatus("").equals("unproven")
+            &&RouterCore.Session.securityJson("V3.5.0_EG1T2_TE").contains("\"affectedAt\":\"V3.5.0_EG1T4_TE and earlier\"")
+            &&RouterCore.Session.securityJson("V3.5.0_EG1T2_TE").contains("\"fixedIn\":\"V3.5.0_EG1T10_ETS\""));
+        check("EXPLORE denylist wizard/pppoe/psk/passphrase/GetPassword segments",
+            RouterCore.Session.exploreDenyToken("/wizard_page/wizard_pppoe_lua.lua").equals("wizard")
+            &&RouterCore.Session.exploreDenyToken("/wizard_page/wizard_wlan_config_lua.lua").equals("wizard")
+            &&RouterCore.Session.exploreDenyToken("/x/psk_value").equals("psk")
+            &&RouterCore.Session.exploreDenyToken("/x/passphrase.html").equals("passphrase")
+            &&RouterCore.Session.exploreDenyToken("/x/GetPassword").equals("getpassword"));
+        // Frameset written from script + unclosed script + meta/location/
+        // script-literal candidates + 302 seed: inventory must exceed 1.
+        List<String> fsReq=new ArrayList<>();
+        RouterCore.Transport fsT=(m,u,bb,ref,x,jar,sess2)->{String pp=u.getPath();fsReq.add(m+" "+pp);
+          if(pp.equals("/home"))return resp(200,"<html><head><title>Home</title></head><body>Software Version V3.5.0_EG1T2_TE</body></html>");
+          if(pp.equals("/menu.html"))return resp(200,"<html><body><a href='/devices.html'>Devices</a></body></html>");
+          if(pp.equals("/devices.html"))return resp(200,"<html><body>Connected devices</body></html>");
+          if(pp.equals("/status.html"))return resp(200,"<html><body>Status</body></html>");
+          if(pp.equals("/wan.html"))return resp(200,"<html><body>WAN</body></html>");
+          return resp(404,"");};
+        RouterCore.Session fsSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),fsT);
+        String fsRootHtml="<html><head><meta http-equiv='refresh' content='0;url=/status.html'></head><body>"
+            +"<script>document.write(\"<frameset><frame src='/menu.html'></frameset>\");"
+            +"var u='/wan.html'; top.location='/home'; var bad='/wizard_page/wizard_wlan_config_lua.lua';</script>"
+            +"<script>var broken='/devices.html';"
+            +"<input type='hidden' name='IF_LogOff' value='0'></body></html>";
+        RouterCore.Resp fsRoot=resp(200,fsRootHtml); fsRoot.uri=new URI("https://192.168.1.1/");
+        fsRoot.location="/home?session=should-not-send";
+        String fsJson=fsSess.explorePostLogin(fsRoot,15000L);
+        check("EXPLORE raw frameset/script/meta/location/302-seed inventory >1 page",
+            fsReq.stream().allMatch(x->x.startsWith("GET "))
+            &&fsReq.toString().contains("/menu.html")&&fsReq.toString().contains("/devices.html")
+            &&fsReq.toString().contains("/status.html")&&fsReq.toString().contains("/wan.html")
+            &&!fsReq.toString().contains("wizard")&&!fsReq.toString().contains("should-not-send")
+            &&fsJson.contains("\"firmware\":\"V3.5.0_EG1T2_TE\"")
+            &&fsJson.contains("\"status\":\"affected\"")
+            &&fsJson.contains("\"structure\":{\"frameset\":1,\"frames\":1")
+            &&fsJson.contains("\"scripts\":2")&&fsJson.contains("\"metaRefresh\":1")
+            &&fsJson.contains("\"linksFound\":")&&JsonCheck.isValid(fsJson));
+        List<String> seedReq=new ArrayList<>();
+        RouterCore.Transport seedT=(m,u,bb,ref,x,jar,sess2)->{seedReq.add(u.getPath());return resp(200,"<html><body>Seeded</body></html>");};
+        RouterCore.Session seedSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),seedT);
+        RouterCore.Resp seedRoot=resp(200,"<html><body><input type='hidden' name='IF_LogOff'></body></html>");
+        seedRoot.uri=new URI("https://192.168.1.1/"); seedRoot.location="/home";
+        String seedJson=seedSess.explorePostLogin(seedRoot,15000L);
+        check("EXPLORE POST 302 Location seed fetched GET, inventory 2",
+            seedReq.equals(List.of("/home"))&&seedJson.contains("\"pagesFetched\":2"));
+        check("EXPLORE forms hasValue/hasPasswordField no value leak",
+            RouterCore.Session.pageJson(resp(200,"<html><body><form method='post' action='/go'><input name='a' type='text' value='hunter2secret'><input name='b' type='password'></form></body></html>"),100)
+              .contains("\"hasPasswordField\":true")
+            &&RouterCore.Session.pageJson(resp(200,"<html><body><form method='post' action='/go'><input name='a' type='text' value='hunter2secret'><input name='b' type='password'></form></body></html>"),100)
+              .contains("\"name\":\"a\",\"type\":\"text\",\"hasValue\":true")
+            &&!RouterCore.Session.pageJson(resp(200,"<html><body><form method='post' action='/go'><input name='a' type='text' value='hunter2secret'></form></body></html>"),100)
+              .contains("hunter2secret"));
+        // Ahmed-shaped post-login page: JS-built menu, no anchors,
+        // home_t.lp in visible text, six cmapi errors in HTML, menu
+        // paths only inside inline + external script literals.
+        List<String> cmReq=new ArrayList<>(); List<Boolean> cmXhr=new ArrayList<>();
+        RouterCore.Transport cmT=(m,u,bb,ref,x,jar,sess2)->{String pp=u.getPath();cmReq.add(m+" "+pp);cmXhr.add(x);
+          if(pp.equals("/")&&x)return resp(200,"<html><body><a href='/xhr-only.html'>x</a>Changed</body></html>");
+          if(pp.equals("/menu.js"))return resp(200,"var a='lan_devices.lp';var b=\"/wan_info.lua\";var c='usb_devices.gch?x=secret';");
+          if(pp.equals("/home_t.lp"))return resp(200,"<html><body>Home V3.5.0_EG1T2_TE</body></html>");
+          if(pp.equals("/device_list.lp"))return resp(200,"<html><body>Device List</body></html>");
+          if(pp.equals("/wan_status.gch"))return resp(200,"<html><body>WAN</body></html>");
+          if(pp.equals("/lan_devices.lp"))return resp(200,"<html><body>LAN Devices</body></html>");
+          if(pp.equals("/wan_info.lua"))return resp(200,"<html><body>WAN info</body></html>");
+          return resp(404,"");};
+        RouterCore.Session cmSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),cmT);
+        String cmRootHtml="<html><head><script src='/menu.js'></script>"
+            +"<script>var d='device_list.lp';var w=\"wan_status.gch\";"
+            +"var bad='/wizard_page/wizard_wlan_config_lua.lua';var q='wan_status.gch?session=secret';</script></head>"
+            +"<body>Logout admin home_t.lp mmHome WAN Setting Firewall Device List WLAN Devices LAN Devices USB Devices More "
+            +"Warning! WAN cmapi error Warning! WLAN cmapi error Warning! LAN cmapi error "
+            +"Warning! USB cmapi error Warning! VoIP cmapi error Warning! Firewall cmapi error "
+            +"©2008-2019 ZTE V3.5.0_EG1T2_TE <input type='hidden' name='IF_LogOff'></body></html>";
+        RouterCore.Resp cmRoot=resp(200,cmRootHtml); cmRoot.uri=new URI("https://192.168.1.1/");
+        String cmJson=cmSess.explorePostLogin(cmRoot,15000L);
+        check("EXPLORE script-src/inline/visible lp-gch literals fetched, wizard/query rejected",
+            cmReq.stream().allMatch(v->v.startsWith("GET "))
+            &&cmReq.toString().contains("/menu.js")&&cmReq.toString().contains("/home_t.lp")
+            &&cmReq.toString().contains("/device_list.lp")&&cmReq.toString().contains("/wan_status.gch")
+            &&cmReq.toString().contains("/lan_devices.lp")&&cmReq.toString().contains("/wan_info.lua")
+            &&!cmReq.toString().contains("wizard")&&!cmReq.toString().contains("usb_devices")
+            &&!cmJson.contains("session=secret")&&JsonCheck.isValid(cmJson));
+        check("EXPLORE candidate diagnostics scriptSources/literals/rejected/whyNothing",
+            cmJson.contains("\"scriptSources\":[\"/menu.js\"]")
+            &&cmJson.contains("\"literalCandidates\":[")
+            &&cmJson.contains("\"device_list.lp\"")&&cmJson.contains("\"wan_status.gch\"")
+            &&cmJson.contains("\"home_t.lp\"")
+            &&cmJson.contains("\"candidate\":\"/wizard_page/wizard_wlan_config_lua.lua\"")
+            &&cmJson.contains("مسار ممنوع: wizard")&&cmJson.contains("فيه query")
+            &&cmJson.contains("\"whyNothing\":\"\""));
+        check("EXPLORE cmapiErrors html location + one xhrProbe changed",
+            cmJson.contains("\"cmapiErrors\":[{\"label\":\"WAN\",\"location\":\"html\"}")
+            &&cmJson.contains("{\"label\":\"Firewall\",\"location\":\"html\"}")
+            &&cmJson.contains("\"xhrProbe\":{\"attempted\":true,\"status\":200")
+            &&cmJson.contains("\"changed\":true}")
+            &&cmXhr.stream().filter(v->v).count()==1
+            &&cmJson.contains("\"status\":\"affected\""));
+        check("EXPLORE cmapi script location + whyNothing empty page",
+            RouterCore.Session.cmapiErrors("<script>var e='WAN cmapi error';</script><body>LAN cmapi error</body>").size()==2
+            &&RouterCore.Session.cmapiErrors("<script>var e='WAN cmapi error';</script>").get(0)[1].equals("script"));
+        List<String> emptyReq=new ArrayList<>();
+        RouterCore.Transport emptyT=(m,u,bb,ref,x,jar,sess2)->{emptyReq.add(m+" "+u.getPath()+" xhr="+x);return resp(200,"<html><body>Now</body></html>");};
+        RouterCore.Session emptySess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),emptyT);
+        RouterCore.Resp emptyRoot=resp(200,""); emptyRoot.uri=new URI("https://192.168.1.1/");
+        String emptyJson=emptySess.explorePostLogin(emptyRoot,15000L);
+        check("EXPLORE empty page whyNothing + xhrProbe once",
+            emptyJson.contains("no link, script-source, script-literal or visible-filename candidates")
+            &&emptyJson.contains("\"attempted\":true")&&emptyReq.size()==1&&emptyReq.get(0).contains("xhr=true"));
         // verdict markers: IF_LogOff session, logout in script alone not ok
         RouterCore.Session vSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),null);
         RouterCore.Resp vOk=resp(200,"<html><body><input type='hidden' name='IF_LogOff' value='secretvalue99'></body></html>"); vOk.uri=new URI("https://192.168.1.1/");
