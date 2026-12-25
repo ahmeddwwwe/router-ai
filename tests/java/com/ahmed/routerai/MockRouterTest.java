@@ -135,6 +135,38 @@ public class MockRouterTest {
         check("N ajax root token rejected",RouterCore.parseXmlToken("<ajax_response_xml_root>12345678</ajax_response_xml_root>").isEmpty());
         // start.ghtml alone, no form/marker => unknown, not success (via 307 case verdict already) 
         check("N cleartext gateway allowlist",RouterCore.connect("192.168.1.2","a","secret",null).verdict.equals("rejected"));
+        // 1.1 fixes: verdict substrings, Fake ==, hidden user, scripts cap/truncated, cookie Expires
+        check("N fake == comparison not assignment",RouterCore.analyzeScripts("document.getElementById('FakePasPassword').value == '';",hf).fakeValue==null);
+        check("N assignment == not proof",!RouterCore.analyzeScripts("document.getElementById('frashnum').value == '7';",hf).assignments.containsKey("frashnum"));
+        RouterCore.Form uf=new RouterCore.Form();
+        uf.fields.add(new RouterCore.Field("userId","keepme","hidden",false,false));
+        uf.fields.add(new RouterCore.Field("Frm_Username","","text",false,false));
+        uf.fields.add(new RouterCore.Field("FakePasPassword","","password",false,false));
+        uf.fields.add(new RouterCore.Field("Frm_Password","","hidden",false,false));
+        ev.fakeValue=""; ev.assignments.clear();
+        List<RouterCore.Field> ub=sess.buildFields(uf,ev,"hash");
+        check("N hidden user field not overwritten",ub!=null&&ub.stream().anyMatch(ff->ff.name.equals("userId")&&ff.value.equals("keepme"))&&ub.stream().anyMatch(ff->ff.name.equals("Frm_Username")&&ff.value.equals("a")));
+        RouterCore.CookieJar jar2=new RouterCore.CookieJar();
+        jar2.store(List.of("OLD=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/","NEW=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT; Path=/"),new URI("http://192.168.1.1/"));
+        String ch=jar2.header(new URI("http://192.168.1.1/"));
+        check("N cookie Expires RFC1123 parsed",ch.contains("NEW=1")&&!ch.contains("OLD=1"));
+        final boolean[] wPosted={false};
+        RouterCore.Transport w=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=<redacted>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/go")){wPosted[0]=true;return resp(200,"<html>Logout want unwanted dslx</html>");}
+          return resp(200,"<html>Logout want unwanted</html>"); };
+        RouterCore.resetGuardForTest(); check("N verdict want is not WAN",!RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("login-ok"));
+        StringBuilder many=new StringBuilder("<html><head>");
+        for(int i=0;i<13;i++)many.append("<script src='/js/s").append(i).append(".js'></script>");
+        many.append("</head><body><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
+        final boolean[] mPosted={false};
+        RouterCore.Transport mt=(m,u,bb,ref,x,jar,sess2)->{ if(u.getPath().equals("/go"))mPosted[0]=true; return resp(200,u.getPath().equals("/")?many.toString():"var x=1;"); };
+        RouterCore.resetGuardForTest(); check("N >12 scripts fail closed",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,mt).verdict.equals("unknown-form")&&!mPosted[0]);
+        RouterCore.Transport tt=(m,u,bb,ref,x,jar,sess2)->{ if(u.getPath().equals("/go"))mPosted[0]=true;
+          if(u.getPath().equals("/"))return resp(200,"<script src='/js/a.js'></script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          RouterCore.Resp rr=resp(200,"var u='/t/logintoken_lua.lua';"); rr.truncated=true; return rr; };
+        RouterCore.resetGuardForTest(); mPosted[0]=false; check("N truncated script fail closed",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,tt).verdict.equals("unknown-form")&&!mPosted[0]);
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
