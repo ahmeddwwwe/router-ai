@@ -50,7 +50,7 @@ public class MockRouterTest {
             if(path.equals("/function_module/login_module/login_page/logintoken_lua.lua")){
                 cookieSeen[0]=jar.header(uri); return resp(302,"","Location","/token.xml","Set-Cookie","TOK=bound; Path=/");
             }
-            if(path.equals("/token.xml"))return resp(200,"<?xml version='1.0'?><root><g_loginToken>tok12345</g_loginToken></root>","Content-Type","text/xml");
+            if(path.equals("/token.xml"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>","Content-Type","text/xml");
             if(path.equals("/login/submit.ghtml")){posted[0]=body;referer[0]=String.valueOf(ref);return resp(302,"","Location","/start.ghtml");}
             if(path.equals("/start.ghtml"))return resp(200,"<html><body><a>Logout</a> DSL WAN</body></html>");
             return resp(404,"no");
@@ -89,7 +89,7 @@ public class MockRouterTest {
         RouterCore.Transport c=(method,uri,body,ref,xhr,jar,session)->{
             String p=uri.getPath();
             if(p.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(g_loginToken+Password).toUpperCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-            if(p.equals("/t/logintoken_lua.lua"))return resp(200,"<root><loginToken>ABC12345</loginToken></root>","Content-Type","text/xml");
+            if(p.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>ABC12345</ajax_response_xml_root>","Content-Type","text/xml");
             if(p.equals("/go")){cPosted[0]=body;return resp(200,"<html>Logout WAN DSL</html>");}
             return resp(404,"");
         };
@@ -99,7 +99,16 @@ public class MockRouterTest {
         check("C login ok",rc.verdict.equals("login-ok"));
 
         check("origin prefix trap",!RouterCore.sameOrigin(URI.create("http://192.168.1.1/"),URI.create("http://192.168.1.10/")));
-        check("xml token structural",RouterCore.parseXmlToken("<r><g_loginToken>abc12345</g_loginToken></r>").equals("abc12345"));
+        check("xml token structural",RouterCore.parseXmlToken("<ajax_response_xml_root>abc12345</ajax_response_xml_root>").equals("abc12345"));
+        // Token = whole response text, as g_loginToken's $(xml).text() does
+        // (Ahmed capture 2026-12-25: HTTP 200, no token element).
+        check("TOK-a ajax root text",RouterCore.parseXmlToken("<ajax_response_xml_root>tokA123</ajax_response_xml_root>").equals("tokA123"));
+        check("TOK-b root text only not descendants",RouterCore.parseXmlToken("<ajax_response_xml_root>ab<a>XX</a>cd</ajax_response_xml_root>").equals("abcd")&&RouterCore.parseXmlToken("<root>123</root>").isEmpty());
+        check("TOK-c plain digits and mixed first integer",RouterCore.parseXmlToken(" 123,456 \n").equals("123,456")&&RouterCore.parseXmlToken("token: 98765").equals("98765")&&RouterCore.parseXmlToken("no digits").isEmpty()&&RouterCore.parseXmlToken("1 and 2").isEmpty());
+        check("TOK-d empty body fail closed",RouterCore.parseXmlToken("").isEmpty()&&RouterCore.parseXmlToken("   ").isEmpty()&&RouterCore.parseXmlToken("<ajax_response_xml_root> </ajax_response_xml_root>").isEmpty());
+        check("TOK-e body with angle bracket fail closed",RouterCore.parseXmlToken("abc<def").isEmpty()&&RouterCore.parseXmlToken("abc>def").isEmpty());
+        check("TOK overlong fail closed",RouterCore.parseXmlToken("x".repeat(513)).isEmpty());
+        check("TOK two different lines fail closed",RouterCore.parseXmlToken("<ajax_response_xml_root>lineOne\nlineTwo</ajax_response_xml_root>").isEmpty());
         check("xml rejects html number",RouterCore.parseXmlToken("<html>12345678</html>").isEmpty());
         check("entities",RouterCore.decodeEntities("&#90;&#x58;&amp;").equals("ZX&"));
         check("form encoding space",RouterCore.urlEncode("a b+c").equals("a+b%2Bc"));
@@ -111,8 +120,8 @@ public class MockRouterTest {
         RouterCore.Transport n2=(m,u,bb,ref,x,jar,sess)->{ if(u.getPath().equals("/go"))nPosted[0]=true; return resp(200,"<form action='/go'><input name='Frm_Username'><input type='password' name='Frm_Password'></form>"); };
         RouterCore.resetGuardForTest(); nPosted[0]=false; check("N GET/no-method form no submit",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,n2).verdict.equals("unknown-form")&&!nPosted[0]);
         check("N stripComments preserves http string",RouterCore.stripComments("var u='http://192.168.1.1/x'; // gone\nvar v=1;").contains("http://192.168.1.1/x"));
-        check("N xml doctype rejected",RouterCore.parseXmlToken("<!DOCTYPE r [<!ENTITY x 'y'>]><r><g_loginToken>abc12345</g_loginToken></r>").isEmpty());
-        check("N xml generic token rejected",RouterCore.parseXmlToken("<r><token>abc12345</token></r>").isEmpty());
+        check("N xml doctype rejected",RouterCore.parseXmlToken("<!DOCTYPE r [<!ENTITY x 'y'>]><ajax_response_xml_root>abc12345</ajax_response_xml_root>").isEmpty());
+        check("N xml different root unproven",RouterCore.parseXmlToken("<r><token>abc12345</token></r>").isEmpty());
         RouterCore.Form hf=new RouterCore.Form(); hf.fields.add(new RouterCore.Field("Frm_Username","","text",false,false)); hf.fields.add(new RouterCore.Field("FakePasPassword","","password",false,false)); hf.fields.add(new RouterCore.Field("Frm_Password","","hidden",false,false)); hf.fields.add(new RouterCore.Field("frashnum","7","hidden",false,false));
         RouterCore.ScriptEvidence ev=new RouterCore.ScriptEvidence(); ev.fakeValue="__PASSWORD__"; ev.assignments.put("frashnum","999");
         RouterCore.Session sess=new RouterCore.Session(new URI("http://192.168.1.1/"),"a","secret",null,new ArrayList<>(),null);
@@ -123,7 +132,7 @@ public class MockRouterTest {
         final int[] posts={0};
         RouterCore.Transport n3=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go")){posts[0]++;return resp(307,"","Location","/go2");}
           if(pp.equals("/go2")){posts[0]++;return resp(200,"Logout WAN");}
           return resp(404,""); };
@@ -131,7 +140,7 @@ public class MockRouterTest {
         check("N 307 no POST resend",posts[0]==1&&!r307.verdict.equals("login-ok"));
         RouterCore.Transport n4=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go"))return resp(500,"Logout WAN DSL");
           return resp(404,""); };
         RouterCore.resetGuardForTest(); check("N HTTP500 weak marker not success",!RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,n4).verdict.equals("login-ok"));
@@ -140,7 +149,7 @@ public class MockRouterTest {
         check("N analyze val getter not assignment",!RouterCore.analyzeScripts("var x=$('#frashnum').val();",hf).assignments.containsKey("frashnum"));
         check("N analyze fake getter ignored",RouterCore.analyzeScripts("var x=$('#FakePasPassword').val();$('#Frm_Password').val(sha256(p));",hf).fakeValue==null);
         check("N analyze conflicting formula",RouterCore.analyzeScripts("sha256(Password+g_loginToken).toLowerCase();sha256(g_loginToken+Password).toUpperCase();",hf).formula==null);
-        check("N ajax root token rejected",RouterCore.parseXmlToken("<ajax_response_xml_root>12345678</ajax_response_xml_root>").isEmpty());
+        check("N ajax root text is token",RouterCore.parseXmlToken("<ajax_response_xml_root>12345678</ajax_response_xml_root>").equals("12345678"));
         RouterCore.Transport ext=(m,u,bb,ref,x,jar,sess2)->resp(302,"","Location","https://192.168.1.10/login?token=SECRETQ");
         RouterCore.resetGuardForTest(); RouterCore.Result rext=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,ext);
         check("N external redirect diag no query",rext.verdict.equals("rejected")&&String.join(" ",rext.steps).contains("https://192.168.1.10:443/login")&&!String.join(" ",rext.steps).contains("SECRETQ"));
@@ -170,10 +179,10 @@ public class MockRouterTest {
         final boolean[] wPosted={false};
         RouterCore.Transport w=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var h=sha256(pwd+xmlObj).toLowerCase();document.getElementById('FakePasPassword').value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go")){wPosted[0]=true;return resp(200,"<html>Logout want unwanted dslx</html>");}
           return resp(200,"<html>Logout want unwanted</html>"); };
-        RouterCore.resetGuardForTest(); check("N verdict want is not WAN",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("login-failed")&&wPosted[0]); // POST reached verdict
+        RouterCore.resetGuardForTest(); check("N verdict want is not WAN, form no error unknown",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("unknown-session")&&wPosted[0]);
         StringBuilder many=new StringBuilder("<html><head>");
         for(int i=0;i<13;i++)many.append("<script src='/js/s").append(i).append(".js'></script>");
         many.append("</head><body><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
@@ -208,7 +217,7 @@ public class MockRouterTest {
             +"<script>var u='function_module/login_module/login_page/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script></head>"
             +"<body><form method='post' action=''><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
           if(pp.startsWith("/jquery/")){scriptUris.add(u.toString());return resp(200,"var jq=1;");}
-          if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
         RouterCore.Result rr=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,rt);
@@ -279,7 +288,7 @@ public class MockRouterTest {
             +"<input name='Frm_Username'><input type='password' name='Frm_Password'>"
             +"<input type='password' name='FakePasPassword'></form></body></html>");
           if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))
-            return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>","Content-Type","text/xml");
+            return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>","Content-Type","text/xml");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
         RouterCore.Result rg=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","p@ss word",null,gt);
@@ -329,7 +338,7 @@ public class MockRouterTest {
               "<script>"+fixtureScripts+"</script></body>"));
           if(pp.startsWith("/jquery/"))return resp(200,"var jq=1;");
           if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))
-            return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>","Content-Type","text/xml");
+            return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>","Content-Type","text/xml");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
         RouterCore.Result rfx=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","p@ss word",null,fxt);
@@ -360,7 +369,7 @@ public class MockRouterTest {
                 +"Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script>"
                 +"<form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'>"
                 +"<input type='hidden' name='Frm_Password'></form>");
-            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
             if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN"
                 +"<form method='post' action='/acc'><input type='password' name='newPass'></form></html>");
             return resp(404,"");
@@ -398,7 +407,7 @@ public class MockRouterTest {
                 +"FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'>"
                 +"<input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
             if(pp.equals("/js/a.js")){Thread.sleep(3000);return resp(200,"var x=1;");}
-            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
             if(pp.equals("/go")){posted2[0]=true;return resp(200,"<html>Logout WAN DSL</html>");}
             return resp(404,"");
         };
@@ -501,7 +510,7 @@ public class MockRouterTest {
         // verdict: Frm_Username without Frm_Password on success page
         RouterCore.Transport su=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<form method='post' action='/acc'><input name='Frm_Username' value='admin'></form></html>");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
@@ -510,18 +519,18 @@ public class MockRouterTest {
         // verdict: login form inside iframe (inline) still login-failed
         RouterCore.Transport sif=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<iframe><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='Frm_Password'></form></iframe></html>");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
-        check("S4 login form inside iframe is login-failed",
-            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,sif).verdict.equals("login-failed"));
+        check("S4 login form inside iframe no error unknown",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,sif).verdict.equals("unknown-session"));
         // verdict: iframe src to login page blocks success claim
         final int[] sif2Gets={0};
         RouterCore.Transport sif2=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/")&&++sif2Gets[0]>1)return resp(200,"<html><a>Logout</a> DSL WAN<iframe src='/login.ghtml'></iframe></html>");
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<iframe src='/login.ghtml'></iframe></html>");
           if(pp.equals("/login.ghtml"))return resp(200,"<html>Logout WAN DSL</html>");
           return resp(404,""); };
@@ -532,7 +541,7 @@ public class MockRouterTest {
         // after page unknown-form
         RouterCore.Transport tPost=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
-          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
           if(pp.equals("/go"))throw new SocketTimeoutException("read timed out");
           return resp(404,""); };
         RouterCore.resetGuardForTest();
@@ -565,6 +574,14 @@ public class MockRouterTest {
             &&!cleanDiag.contains("session=xyz")&&cleanDiag.contains("Frm_Username")
             &&RouterBridge.assertNoSecrets(cleanDiag));
         check("DIAG assert rejects unredacted secret",!RouterBridge.assertNoSecrets(diag));
+        String fieldList="حقول: IF_LogOff:hidden, Frm_Username:text, Frm_Password:password, FakePasPassword:password.";
+        String activityDiag="{\"activityLog\":{\"cap\":500,\"dropped\":2,\"entries\":[{\"label\":\"password=hunter2secret\",\"detail\":\"token=tok12345 cookie=sess99 http://192.168.1.1/login?session=xyz\"}]}}";
+        String cleanActivity=RouterBridge.redactExport(activityDiag);
+        check("DIAG activity log section has no secret/hash/url-query",
+            !cleanActivity.contains("hunter2secret")&&!cleanActivity.contains("tok12345")&&!cleanActivity.contains("sess99")
+            &&!cleanActivity.contains("session=xyz")&&RouterBridge.assertNoSecrets(cleanActivity));
+        check("DIAG field name:type list survives native redaction",
+            RouterBridge.redactExport(fieldList).equals(fieldList)&&RouterBridge.assertNoSecrets(fieldList));
         // Capture: GET-only, sanitised, no password/token values.
         boolean[] capPosted={false};
         RouterCore.Transport capT=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
@@ -573,17 +590,60 @@ public class MockRouterTest {
             +"<form method='post' action=''><input name='Frm_Username' value='admin'>"
             +"<input type='password' name='Frm_Password' value='hunter2secret'>"
             +"<input type='password' name='FakePasPassword'></form>"
-            +"<script>var p='hunter2secret';function g_loginToken(xml){var xmlObj=$(xml).text();"
+            +"<script>var fw='V3.5.0_EG1T4_TE';var p='hunter2secret';function g_loginToken(xml){var xmlObj=$(xml).text();"
             +"var Password=$('#Frm_Password').val();var SHA256Password=sha256(Password+xmlObj);}</script>"
             +"<script src='/js/a.js'></script></body></html>");
           if(pp.equals("/js/a.js"))return resp(200,"var u='/function_module/login_module/login_page/logintoken_lua.lua';");
-          if(pp.contains("logintoken"))return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>");
+          if(pp.contains("logintoken"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>","Content-Type","text/xml; charset=UTF-8","Set-Cookie","SID=captureSecret99; Path=/");
           return resp(404,""); };
         String cap=RouterCore.captureTo(new URI("http://192.168.1.1/"),null,capT);
         check("CAPTURE sanitised no secrets, no POST, token structure only",
             !capPosted[0]&&!cap.contains("hunter2secret")&&!cap.contains("tok12345")
-            &&cap.contains("ZXHN H168N V3.5")&&cap.contains("Frm_Username:text")
+            &&cap.contains("V3.5.0_EG1T4_TE")&&cap.contains("Frm_Username:text")
             &&cap.contains("g_loginToken")&&cap.contains("value=<redacted>"));
+        check("CAPTURE tokenRequest shape, cookie names only, preview redacted",
+            cap.contains("\"tokenRequest\":{\"status\":200")
+            &&cap.contains("\"contentType\":\"text/xml; charset=UTF-8\"")
+            &&cap.contains("\"finalPath\":\"/function_module/login_module/login_page/logintoken_lua.lua\"")
+            &&cap.contains("\"truncated\":false")&&cap.contains("\"cookieNames\":[\"SID\"]")
+            &&cap.contains("[REDACTED-LEN:8]")&&!cap.contains("captureSecret99"));
+        check("CAPTURE token preview redacts long runs with length",
+            RouterCore.sanitizeTokenBodyPreview("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").equals("[REDACTED-LEN:36]")
+            &&RouterCore.sanitizeTokenBodyPreview("<r>ABCDEFGHIJKLMNOPQRST</r>").contains("[REDACTED-LEN:20]"));
+
+        // Research contract: _sessionTmpToken -> _sessionTOKEN POST, action login.
+        String shapeSession=lib+"var _sessionTmpToken='sessTmp99';var firmware='V3.5.0_EG1T4_TE';"+gLogin;
+        RouterCore.ScriptEvidence evSess=RouterCore.analyzeScripts(shapeSession,hf);
+        check("SESSION _sessionTmpToken extracted for _sessionTOKEN",
+            evSess.scriptFieldNames().contains("_sessionTOKEN:literal")&&evSess.webSubmitComplete());
+        check("FIRMWARE full build extracted",RouterCore.firmwareBuild(shapeSession).equals("V3.5.0_EG1T4_TE"));
+        check("VERDICT explicit errors",RouterCore.explicitLoginError("<div id='login_err_msg'>bad</div>").equals("login_err_msg")
+            &&RouterCore.explicitLoginError("<p>Wrong password</p>").equals("wrong")
+            &&RouterCore.explicitLoginError("<p>Invalid user</p>").equals("invalid")
+            &&RouterCore.explicitLoginError("<div id='login_err_msg'></div>").isEmpty());
+
+        // Integration: session token + action in POST; explicit error verdict;
+        // after-attempt first-300 sanitised diagnostic in steps.
+        final byte[][] sessPosted={null};
+        RouterCore.Transport sessT=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(u.getScheme().equals("http"))return resp(302,"","Location","https://192.168.1.1:443/");
+          if(pp.equals("/")&&m.equals("POST")){sessPosted[0]=bb;return resp(200,"<html><div id='login_err_msg'>Wrong password sessTmp99</div><form method='post' action=''><input name='Frm_Username'><input type='password' name='Frm_Password'></form></html>");}
+          if(pp.equals("/"))return resp(200,fixtureHtml.replace("</body>","<script>var _sessionTmpToken='sessTmp99';var fw='V3.5.0_EG1T4_TE';"+fixtureScripts+"</script></body>"));
+          if(pp.startsWith("/jquery/"))return resp(200,"var jq=1;");
+          if(pp.contains("logintoken"))return resp(200,"<ajax_response_xml_root>12345678</ajax_response_xml_root>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rSess=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,sessT);
+        Map<String,List<String>> sessFields=form(sessPosted[0]);
+        check("SESSION POST carries _sessionTOKEN and action=login",
+            sessFields.getOrDefault("_sessionTOKEN",List.of()).equals(List.of("sessTmp99"))
+            &&sessFields.getOrDefault("action",List.of()).equals(List.of("login")));
+        check("VERDICT explicit wrong is failed + after300 sanitised",
+            rSess.verdict.equals("login-failed")
+            &&String.join(" ",rSess.steps).contains("أول 300 حرف منقاة")
+            &&String.join(" ",rSess.steps).contains("نص خطأ صريح: موجود")
+            &&!String.join(" ",rSess.steps).contains("sessTmp99")
+            &&String.join(" ",rSess.steps).contains("V3.5.0_EG1T4_TE"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
