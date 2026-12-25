@@ -771,7 +771,7 @@ const uiChecks = [
   ["webview ssl errors cancelled", mainActivity.includes("handler.cancel()")],
   ["webview debugging off", mainActivity.includes("WebView.setWebContentsDebuggingEnabled(false)")]
 ];
-for (const [name, ok] of uiChecks) scenario("ui_static", name, () => ok === true || "check failed");
+for (const [name, ok] of uiChecks) scenario("static_text_checks", name, () => ok === true || "check failed");
 
 
 /* NOTE: the former 1,200 H168N "simulation" scenarios were removed.
@@ -806,21 +806,84 @@ for(const [name,ok] of [
   ["bridge saveExport reason", routerBridgeFile.includes("lastExportError") && js.includes("lastExportError()")],
   ["demo password crypto not Math.random", js.includes("crypto.getRandomValues") && !/generateDemoPassword[\s\S]{0,400}Math\.random/.test(js)],
   ["pushChat no save", !/function pushChat[\s\S]{0,200}save\(\);/.test(js)],
-]) scenario("ui_static", name, () => ok === true || "check failed");
+]) scenario("static_text_checks", name, () => ok === true || "check failed");
 
-/* ---- Report ---- */
-const total = Object.values(categories).reduce((a, c) => a + c.total, 0);
-const passed = Object.values(categories).reduce((a, c) => a + c.passed, 0);
+/* Review-fix + UI-journey static checks (add-only; still static text
+   checks, counted only in static_text_checks). */
+const fixtureDir = path.join(root, "tests", "fixtures");
+const fixtureHtml = fs.existsSync(path.join(fixtureDir, "zte-zxhn-h168n-v3.5-login.html"))
+  ? fs.readFileSync(path.join(fixtureDir, "zte-zxhn-h168n-v3.5-login.html"), "utf8") : "";
+const fixtureScripts = fs.existsSync(path.join(fixtureDir, "zte-zxhn-h168n-v3.5-login-scripts.js"))
+  ? fs.readFileSync(path.join(fixtureDir, "zte-zxhn-h168n-v3.5-login-scripts.js"), "utf8") : "";
+const fixtureReadme = fs.existsSync(path.join(fixtureDir, "README.md"))
+  ? fs.readFileSync(path.join(fixtureDir, "README.md"), "utf8") : "";
+for (const [name, ok] of [
+  ["D1 fixture files + provenance", fixtureHtml.includes("Frm_Username") &&
+    fixtureHtml.includes("FakePasPassword") && fixtureScripts.includes("g_loginToken") &&
+    fixtureScripts.includes("sha256(Password+xmlObj)") &&
+    fixtureScripts.includes("webSubmitForm") && fixtureScripts.includes("action','login'") &&
+    fixtureScripts.includes("logintoken_lua.lua") &&
+    fixtureReadme.includes("2026-12-25") && fixtureReadme.includes("ZXHN H168N V3.5") &&
+    fixtureHtml.includes("لا التقاط خام") && fixtureScripts.includes("لا التقاط خام") &&
+    fixtureReadme.includes("G5 مفتوحة")],
+  ["D2 classify reclassifies Frm_Password", routerCore.includes("isFrmPasswordExpr") &&
+    routerCore.includes('sf.kind="hash"') && routerCore.includes("frmPasswordHashWritten") &&
+    routerCore.includes("literalVars")],
+  ["D3 isLoginForm verdict", routerCore.includes("boolean isLoginForm()") &&
+    routerCore.includes("f.isLoginForm()")],
+  ["D4 https upgrade any same-host port", routerCore.includes("boolean isHttpsUpgrade") &&
+    !routerCore.includes("port(a)==80&&port(b)==443")],
+  ["D5 deadline 45s + reserve", routerCore.includes("TOTAL_DEADLINE_MS = 45000") &&
+    routerCore.includes("POST_RESERVE_MS") && routerCore.includes("scriptsReserveStopped")],
+  ["D6 tls fail closed without store", routerCore.includes("cert pin store not configured")],
+  ["D7 allowed gateway single source + UI", routerCore.includes("public static boolean isAllowedGateway") &&
+    routerBridgeFile.includes("isAllowedGateway") && js.includes("RouterNative.isAllowedGateway")],
+  ["D8 canExport bridge + UI asks first", routerBridgeFile.includes("public boolean canExport()") &&
+    js.includes("RouterNative.canExport") && js.includes("أندرويد 10 أو أحدث")],
+  ["D9 structural redaction", routerCore.includes("Structural first")],
+  ["D10 dead code removed", !routerCore.includes("steps0") &&
+    !routerBridgeFile.includes("private static String esc")],
+  ["UI home CTA to setup", js.includes('id="goSetupBtn"') && js.includes("ابدأ ربط الراوتر")],
+  ["UI android back closes dialog/home", js.includes("window.__routerBack") &&
+    mainActivity.includes("__routerBack")],
+  ["UI cooldown re-applied on render", js.includes("function applyCooldown()") &&
+    js.includes("applyCooldown();")],
+  ["UI empty credentials blocked before network", js.includes("محتاجين بيانات الدخول الأول")],
+  ["UI rejected tone is cause+next step", js.includes("ما كملناش المحاولة — وده لحمايتك") &&
+    !js.includes("رفضنا المحاولة حماية لبياناتك")],
+  ["UI result detail before steps", js.indexOf("اللي حصل بالترتيب") >
+    js.indexOf("(detail ? detail")],
+  ["UI assistant local rules heading", js.includes("المساعد — قواعد محلية")],
+  ["UI badge nowrap + stat clamp + bdi", css.includes("white-space:nowrap") &&
+    css.includes("clamp(.95rem,4.6vw,1.25rem)") && css.includes("bdi{unicode-bidi:isolate}") &&
+    js.includes('<bdi dir="ltr">')],
+  ["UI disabled button readable", css.includes(".btn:disabled{opacity:.78")],
+]) scenario("static_text_checks", name, () => ok === true || "check failed");
+
+/* ---- Report ----
+   D12 honesty: static_text_checks are includes()/regex checks over file
+   text, NOT behaviour. They are reported separately and never added into
+   the scenario count. */
+const staticCat = categories.static_text_checks || { total: 0, passed: 0 };
+const behaviourCats = Object.fromEntries(
+  Object.entries(categories).filter(([k]) => k !== "static_text_checks"));
+const total = Object.values(behaviourCats).reduce((a, c) => a + c.total, 0);
+const passed = Object.values(behaviourCats).reduce((a, c) => a + c.passed, 0);
 const result = {
   generatedAt: new Date().toISOString(), seed: 20261225,
-  total, passed, failed: total - passed, categories,
+  total, passed, failed: total - passed,
+  staticTotal: staticCat.total, staticPassed: staticCat.passed,
+  staticFailed: staticCat.total - staticCat.passed,
+  grandTotal: total + staticCat.total,
+  categories,
   failures: failures.slice(0, 100)
 };
 const outDir = path.join(root, "..", "files");
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "router-ai-test-results.json"), JSON.stringify(result, null, 2));
 let md = "# نتائج اختبارات راوتري الذكي (آلية، بذرة ثابتة 20261225)\n\n";
-md += `الإجمالي: **${total}** سيناريو — ناجح **${passed}** — فاشل **${total - passed}**\n\n`;
+md += `سيناريوهات سلوك: **${total}** — ناجح **${passed}** — فاشل **${total - passed}**\n\n`;
+md += `فحوص نصية ثابتة (includes/regex على نص الملفات، ليست سلوكًا ولا تُحسب في السيناريوهات): **${staticCat.total}** — ناجح **${staticCat.passed}** — فاشل **${staticCat.total - staticCat.passed}**\n\n`;
 md += "| الفئة | الإجمالي | الناجح | الفاشل |\n|---|---:|---:|---:|\n";
 for (const [k, c] of Object.entries(categories))
   md += `| ${k} | ${c.total} | ${c.passed} | ${c.total - c.passed} |\n`;
