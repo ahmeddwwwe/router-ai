@@ -1,3 +1,8 @@
+## 2.8.4-debug (versionCode 37)
+
+- استكشاف ما بعد الدخول يقرأ `<script src>` والـinline scripts والنص الظاهر: مرشحات أسماء ملفات `.lp/.gch/.lua/.html/.htm/.asp/.cgi/.xml/.json` نسبية أو مطلقة وأي string يبدأ بـ`/`، بنفس فلاتر نفس الأصل ومنع query وdenylist وعمق 3. لكل صفحة `linksFound` و`scriptSources` و`literalCandidates` (حتى 40 منقاة) و`rejected[{candidate,reason}]` و`whyNothing`.
+- أخطاء `cmapi` تُسجل كدليل `cmapiErrors[{label,location}]` (script أو html) ولا تُعرض كعطل راوتر؛ وصفحة فاضية أو فيها cmapi تُجرَّب مرة واحدة GET بـ`X-Requested-With: XMLHttpRequest` ويُسجل `xhrProbe{status,bytes,elements,changed}` من غير اعتماد على نتيجته.
+
 ## 2.8.3-debug (versionCode 36)
 
 - حكم CVE-2021-21735 من build الفيرموير الكامل: EG1T1..4 متأثر، EG1T10+ مصلَّح، EG1T5..9 فجوة دليل (لا مأمّن ولا متأثر)، وغير المطابق/الناقص غير مثبت؛ كارت واضح في بيانات ما بعد الدخول وقسم `security` في التقرير بالمصدر. مسارات `wizard`/`pppoe`/`psk`/`passphrase`/`GetPassword` في denylist الاستكشاف، والتطبيق لا يطلبها أبدًا.

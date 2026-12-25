@@ -16,12 +16,12 @@
 - `bash tests/run-java-tests.sh` — السويت السريع محتاج Android SDK 34 (`android.jar` من `platforms/android-34`) أو متغير `ANDROID_JAR` يشاور عليه؛ من غيره يفشل بـexit 2 ورسالة واضحة، لأنه بيجمّع `RouterBridge` و`DiagnosticFileProvider`.
 - `bash tests/run-deep-tests.sh` (deep، منفصل)
 - GitHub Actions: job سريع وjob deep إجباري منفصل.
-- البناء: `VERSION_CODE=36 VERSION_NAME=2.8.3-debug bash build.sh` (minSdk 24، targetSdk 34، بلا ABI native — Java/WebView).
+- البناء: `VERSION_CODE=37 VERSION_NAME=2.8.4-debug bash build.sh` (minSdk 24، targetSdk 34، بلا ABI native — Java/WebView).
 - الإصدارات الموسومة وCHANGELOG.md في المستودع؛ APK الـdebug من نفس commit الوسم.
 
 - سجل التحركات: آخر 500 سطر محليًا (شاشات وأزرار وتفاعلات راوتر ومحاولات وإعدادات وتصدير والتقاط)، ويطلع في قسم `activityLog` بالتقرير مع `dropped`، بلا قيم حقول أو أسرار.
 
-- استكشاف ما بعد الدخول: GET فقط، BFS عمق 3، روابط HTML خام وscript literals وmeta/location وبذرة POST 302، نفس الأصل، بلا query وبلا مسارات خطرة، سقف 20 صفحة/256KB/15 ثانية تتابعي بأولوية devices/wan/dsl/wifi و`budgetStop`/`queue`؛ جرد forms/tables/links ونص 600 و`looksLike` heuristic بدليل ومعاينة JSON/XML، وإصدار فيرموير كامل بمصدر ودليل في الشاشة والتقرير كاملًا، و`IF_LogOff` علامة جلسة (كلمة logout جوه script لوحدها مش علامة).
+- استكشاف ما بعد الدخول: GET فقط، BFS عمق 3، روابط HTML خام و`<script src>` وinline script literals (`.lp/.gch/.lua` وغيرها نسبية أو مطلقة) وأسماء ملفات في النص الظاهر وmeta/location وبذرة POST 302، نفس الأصل، بلا query وبلا مسارات خطرة، سقف 20 صفحة/256KB/15 ثانية تتابعي بأولوية devices/wan/dsl/wifi و`budgetStop`/`queue`؛ لكل صفحة `scriptSources` و`literalCandidates` حتى 40 و`rejected` بأسباب و`whyNothing`، وأخطاء cmapi كدليل بمكانها مع `xhrProbe` مرة واحدة للصفحة الفاضية/cmapi من غير اعتماد عليه؛ جرد forms/tables/links ونص 600 و`looksLike` heuristic بدليل ومعاينة JSON/XML، وإصدار فيرموير كامل بمصدر ودليل في الشاشة والتقرير كاملًا، و`IF_LogOff` علامة جلسة (كلمة logout جوه script لوحدها مش علامة).
 
 - جرد عناصر التحكم كلها (مكان/كتابة/دليل/اقتراح) في `docs/controls-inventory.md`؛ إعادة التشغيل وضبط المصنع محذوفان لعدم وجود endpoint كتابة مثبت.
 
