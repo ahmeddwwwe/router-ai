@@ -1058,10 +1058,17 @@ public final class RouterCore {
     }
     /**
      * Token contract from external ZTE research + Ahmed capture:
-     * XML -> root.text only for ajax_response_xml_root; different root
-     * is unproven. Non-XML -> digits/commas as-is, mixed text -> one
-     * unambiguous first integer. Fail-closed: empty, '<'/'>', >512,
-     * HTML/DOCTYPE/ENTITY.
+     * XML -> a known token child (g_logintoken/logintoken/frm_logintoken,
+     * case/underscore-insensitive) first; otherwise the root element's
+     * text (getTextContent, like the page's $(xml).text()) for ANY root
+     * name, accepted only when it is token-shaped: digits (commas
+     * allowed, as on this firmware family) or [A-Za-z0-9_-]{4,128}.
+     * ajax_response_xml_root is extra confirmation, not a requirement:
+     * the root name on Ahmed's firmware is not proven, and a wrong
+     * token only makes the hash wrong, so shape is the gate.
+     * Non-XML -> token-shaped text as-is, digits/commas as-is, mixed
+     * text -> one unambiguous first integer. Fail-closed: empty,
+     * '<'/'>', >512, HTML/DOCTYPE/ENTITY, non-token shape.
      */
     static String parseXmlToken(String body){
         if(body==null)return "";
@@ -1069,8 +1076,6 @@ public final class RouterCore {
         if(trimmed.isEmpty()||trimmed.length()>512)return "";
         String low=body.toLowerCase(Locale.ROOT);
         if(low.contains("<html")||low.contains("<!doctype")||low.contains("<!entity")||body.contains("Frm_Password"))return "";
-        // XML: token is root.text only, and only for the confirmed ZTE
-        // root ajax_response_xml_root. A different root is unproven.
         try{
             DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
             try{f.setNamespaceAware(false);}catch(Exception ignored){}
@@ -1089,21 +1094,21 @@ public final class RouterCore {
             });
             Document d=db.parse(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
             Node root=d.getDocumentElement();
-            if(root==null||!"ajax_response_xml_root".equals(root.getNodeName()))return "";
-            StringBuilder sb=new StringBuilder();
-            NodeList kids=root.getChildNodes();
-            for(int i=0;i<kids.getLength();i++){
-                Node n=kids.item(i);
-                if(n.getNodeType()==Node.TEXT_NODE||n.getNodeType()==Node.CDATA_SECTION_NODE){
-                    String v=n.getNodeValue(); if(v!=null)sb.append(v);
-                }
-            }
-            return validToken(sb.toString().trim());
+            if(root==null)return "";
+            // 1) Known token child first (any depth). Distinct values
+            //    among known children are ambiguous -> fail closed.
+            java.util.Set<String> childTokens=new java.util.LinkedHashSet<>();
+            collectKnownTokenChildren(root,childTokens);
+            if(childTokens.size()>1)return "";
+            if(childTokens.size()==1)return childTokens.iterator().next();
+            // 2) Otherwise root text, any root name, token shape only.
+            return tokenShape(root.getTextContent());
         }catch(Exception ignored){}
-        // Non-XML: digits/commas as-is; mixed text -> first integer only
-        // if unambiguous (one distinct integer), otherwise fail closed.
+        // Non-XML: token-shaped text / digits/commas as-is; mixed text
+        // -> first integer only if unambiguous, otherwise fail closed.
         if(trimmed.contains("<")||trimmed.contains(">"))return "";
-        if(trimmed.matches("[0-9,]+"))return validToken(trimmed);
+        String shaped=tokenShape(trimmed);
+        if(!shaped.isEmpty())return shaped;
         Matcher im=Pattern.compile("[0-9]+").matcher(trimmed);
         java.util.Set<String> ints=new java.util.LinkedHashSet<>();
         while(im.find())ints.add(im.group());
@@ -1121,6 +1126,30 @@ public final class RouterCore {
             if(distinct.size()>1)return "";
         }
         return value;
+    }
+    /** Token shape gate: digits (commas allowed) or [A-Za-z0-9_-]{4,128}. */
+    static String tokenShape(String value){
+        String v=validToken(value);
+        if(v.isEmpty())return "";
+        if(v.matches("[0-9][0-9,]*"))return v;
+        if(v.matches("[A-Za-z0-9_-]{4,128}"))return v;
+        return "";
+    }
+    static void collectKnownTokenChildren(Node node,java.util.Set<String> out){
+        NodeList kids=node.getChildNodes();
+        for(int i=0;i<kids.getLength();i++){
+            Node n=kids.item(i);
+            if(n.getNodeType()!=Node.ELEMENT_NODE)continue;
+            String name=n.getNodeName();
+            int colon=name.indexOf(':');
+            if(colon>=0)name=name.substring(colon+1);
+            name=name.toLowerCase(Locale.ROOT).replace("_","").replace("-","");
+            if(name.equals("glogintoken")||name.equals("logintoken")||name.equals("frmlogintoken")){
+                String v=tokenShape(n.getTextContent());
+                if(!v.isEmpty())out.add(v);
+            }
+            collectKnownTokenChildren(n,out);
+        }
     }
     static String firmwareBuild(String text){
         if(text==null)return "";
