@@ -6,6 +6,9 @@ import android.net.wifi.WifiManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.LinkProperties;
+import android.net.RouteInfo;
+import java.net.InetAddress;
 import android.os.Build;
 import android.content.ContentValues;
 import android.net.Uri;
@@ -16,15 +19,31 @@ import java.nio.charset.StandardCharsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import java.util.List;
+import org.json.JSONObject;
 
 /** Thin Android wrapper around RouterCore (the tested production logic). */
 public class RouterBridge {
     private static final java.util.concurrent.atomic.AtomicBoolean CONNECT_GUARD=new java.util.concurrent.atomic.AtomicBoolean(false);
     private final Context context; private final WebView webView;
+    private volatile String lastExportError="";
     public RouterBridge(Context context, WebView webView) {
         this.context = context.getApplicationContext(); this.webView = webView;
+        final android.content.SharedPreferences prefs=this.context.getSharedPreferences("router-cert-pins",Context.MODE_PRIVATE);
+        RouterCore.setCertPinStore(new RouterCore.CertPinStore(){
+            public String get(String host){return prefs.getString(host,null);}
+            public void put(String host,String pin){prefs.edit().putString(host,pin).apply();}
+        });
     }
     @JavascriptInterface public String gateway() {
+        try {
+            ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if(cm!=null) for(Network n:cm.getAllNetworks()){
+                NetworkCapabilities cap=cm.getNetworkCapabilities(n);
+                if(cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
+                    String g=gatewayFor(cm,n); if(!g.isEmpty())return g; break;
+                }
+            }
+        } catch(Exception ignored){}
         try {
             WifiManager wm=(WifiManager)context.getSystemService(Context.WIFI_SERVICE);
             if(wm==null)return ""; DhcpInfo d=wm.getDhcpInfo();
@@ -32,23 +51,38 @@ public class RouterBridge {
             return (g&0xff)+"."+((g>>8)&0xff)+"."+((g>>16)&0xff)+"."+((g>>24)&0xff);
         } catch(Exception e){ return ""; }
     }
+    static String gatewayFor(ConnectivityManager cm,Network wifi){
+        try{
+            LinkProperties lp=cm.getLinkProperties(wifi); if(lp==null)return "";
+            for(RouteInfo route:lp.getRoutes()){
+                if(route.isDefaultRoute()){
+                    InetAddress gw=route.getGateway();
+                    if(gw!=null&&!gw.isAnyLocalAddress())return gw.getHostAddress();
+                }
+            }
+        }catch(Exception ignored){}
+        return "";
+    }
     @JavascriptInterface public long cooldownMs(){ return RouterCore.cooldownRemainingMs(); }
+    @JavascriptInterface public String lastExportError(){ return lastExportError; }
     @JavascriptInterface public boolean saveExport(String payload){
+        lastExportError="";
         try{
             payload=redactExport(payload);
-            if(payload==null||payload.length()>1048576) return false;
+            if(!assertNoSecrets(payload)){lastExportError="secret-pattern-detected-export-refused";return false;}
+            if(payload==null||payload.length()>1048576){lastExportError="payload-empty-or-too-large";return false;}
             if(Build.VERSION.SDK_INT>=29){
                 ContentValues v=new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME,"router-ai-backup.json");
                 v.put(MediaStore.Downloads.MIME_TYPE,"application/json");
                 v.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
                 Uri uri=context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
-                if(uri==null)return false;
-                try(OutputStream os=context.getContentResolver().openOutputStream(uri)){ if(os==null)return false; os.write(payload.getBytes(StandardCharsets.UTF_8)); }
+                if(uri==null){lastExportError="mediastore-insert-failed";return false;}
+                try(OutputStream os=context.getContentResolver().openOutputStream(uri)){ if(os==null){lastExportError="mediastore-open-failed";return false;} os.write(payload.getBytes(StandardCharsets.UTF_8)); }
                 return true;
             }
-            return false; // no false success on old Android without storage permission flow
-        }catch(Exception e){return false;}
+            lastExportError="android-version-unsupported"; return false; // no false success on old Android without storage permission flow
+        }catch(Exception e){lastExportError=e.getClass().getSimpleName();return false;}
     }
     @JavascriptInterface public void connect(final String ip, final String user, final String pass) {
         if(!CONNECT_GUARD.compareAndSet(false,true)){
@@ -66,7 +100,7 @@ public class RouterBridge {
                     if(cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){wifi=n;break;}
                 }
             }catch(Exception ignored){}
-            String gw=gateway();
+            String gw=gatewayFor(cm,wifi); if(gw.isEmpty())gw=gateway();
             if(wifi==null){
                 java.util.List<String> st=new java.util.ArrayList<>(); st.add("الهاتف مش متصل بواي فاي دلوقتي.");
                 deliver("rejected",st,"فعّل الواي فاي واتصل بشبكة البيت الأول، وبعدين حاول تاني. ما بعتنا أي بيانات.");
@@ -122,23 +156,27 @@ public class RouterBridge {
     }
     // Defense in depth: JS already sanitizes, but native export never
     // writes known secret patterns verbatim to Downloads.
+    static boolean assertNoSecrets(String payload){
+        if(payload==null)return false;
+        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}).*");
+    }
     static String redactExport(String payload){
         if(payload==null)return null;
         String out=payload;
-        out=out.replaceAll("(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,})","<redacted>");
+        out=out.replaceAll("(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})","<redacted>");
         out=out.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}","$1<redacted>");
         out=out.replaceAll("(?i)(\"(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\"\\s*:\\s*\")[^\"]*(\")","$1<redacted>$2");
-        out=out.replaceAll("(?i)((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\\s*[:=]\\s*)\\S+","$1<redacted>");
+        out=out.replaceAll("(?i)((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\\s*[:=]\\s*)\\S+","$1<redacted>");
         return out;
     }
     private void deliverStage(String stage,String message){
-        final String js="window.__routerStage && window.__routerStage(\""+esc(stage)+"\",\""+esc(message)+"\");";
+        final String js="window.__routerStage && window.__routerStage("+JSONObject.quote(stage==null?"":stage)+","+JSONObject.quote(message==null?"":message)+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }
     private void deliver(String verdict,List<String> steps,String detail){
-        StringBuilder sb=new StringBuilder("{\"verdict\":\""+esc(verdict)+"\",\"steps\":[");
-        for(int i=0;i<steps.size();i++){if(i>0)sb.append(',');sb.append('"').append(esc(steps.get(i))).append('"');}
-        sb.append("],\"detail\":\"").append(esc(detail)).append("\"}");
+        StringBuilder sb=new StringBuilder("{\"verdict\":"+JSONObject.quote(verdict==null?"":verdict)+",\"steps\":[");
+        for(int i=0;i<steps.size();i++){if(i>0)sb.append(',');sb.append(JSONObject.quote(steps.get(i)==null?"":steps.get(i)));}
+        sb.append("],\"detail\":").append(JSONObject.quote(detail==null?"":detail)).append("}");
         final String js="window.__routerResult && window.__routerResult("+sb+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }

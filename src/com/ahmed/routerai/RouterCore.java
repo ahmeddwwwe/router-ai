@@ -4,6 +4,8 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.*;
 import java.security.MessageDigest;
+import java.security.cert.*;
+import javax.net.ssl.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
@@ -47,6 +49,9 @@ public final class RouterCore {
     }
 
     static final java.util.Set<String> CLEARTEXT_GATEWAYS=new java.util.HashSet<>(Arrays.asList("192.168.1.1","192.168.0.1","192.168.1.254","192.168.100.1","10.0.0.1","10.0.0.138","172.16.0.1"));
+    public interface CertPinStore { String get(String host); void put(String host,String pin); }
+    static volatile CertPinStore certPinStore;
+    public static void setCertPinStore(CertPinStore store){certPinStore=store;}
     public static Result connect(String ip, String user, String pass, Listener listener) {
         String host = ip == null ? "" : ip.trim();
         if(isPrivateIpv4(host)&&!CLEARTEXT_GATEWAYS.contains(host)){steps0(listener);List<String> st=new ArrayList<>();st.add("العنوان المحلي ده خارج قائمة بوابات HTTP المسموحة في التطبيق.");return new Result("rejected",st,"مش هنفتح HTTP لعناوين عشوائية. استخدم عنوان بوابة الواي فاي المكتشف أو أضفه بعد مراجعة أمنية.");}
@@ -55,14 +60,11 @@ public final class RouterCore {
             steps.add("رفضنا العنوان: الربط الحقيقي لعناوين الشبكة المحلية فقط.");
             return new Result("rejected", steps, "اكتب عنوانًا محليًا مثل 192.168.1.1 وتأكد أن الهاتف على واي فاي البيت، لا بيانات الهاتف أو VPN.");
         }
-        try { return connectTo(new URI("http://" + host + "/"), user, pass, listener, false); }
+        try { return connectTo(new URI("http://" + host + "/"), user, pass, listener, null); }
         catch (Exception e) { steps.add("تعذر بدء المحاولة."); return new Result("error", steps, "ما اتبعتش أي بيانات."); }
     }
 
     interface Transport { Resp execute(String method, URI uri, byte[] body, URI referer, boolean xhr, CookieJar jar, Session session) throws Exception; }
-    static Result connectTo(URI base, String user, String pass, Listener listener, boolean testLoopback) {
-        return connectTo(base,user,pass,listener,null);
-    }
     static Result connectTo(URI base, String user, String pass, Listener listener, Transport transport) {
         List<String> steps = new ArrayList<>();
         if (!IN_FLIGHT.compareAndSet(false, true)) {
@@ -134,9 +136,9 @@ public final class RouterCore {
         final List<String> setCookies=new ArrayList<>(); String location;
     }
     static final class Session {
-        final URI base; final String user; final String pass; final Listener listener; final List<String> steps;
+        URI base; final String user; final String pass; final Listener listener; final List<String> steps;
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
-        final Transport transport; boolean postSubmitted=false;
+        final Transport transport; boolean postSubmitted=false; String inlineScripts="";
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
         void stage(String id,String msg){ steps.add(msg); if(listener!=null) listener.stage(id,msg); }
         int timeout(int cap) throws IOException {
@@ -147,6 +149,9 @@ public final class RouterCore {
         Resp raw(String method, URI uri, byte[] body, URI referer, boolean xhr) throws Exception {
             if(transport!=null){ Resp r=transport.execute(method,uri,body,referer,xhr,jar,this); r.uri=uri; jar.store(r.setCookies,uri); return r; }
             HttpURLConnection c=(HttpURLConnection)uri.toURL().openConnection(Proxy.NO_PROXY);
+            if(c instanceof HttpsURLConnection) applyTlsPinning((HttpsURLConnection)c,uri,steps);
+            InputStream in=null;
+            try{
             c.setConnectTimeout(timeout(4000)); c.setReadTimeout(timeout(6000)); // bounded by total deadline via timeout()
             c.setInstanceFollowRedirects(false); c.setUseCaches(false);
             c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
@@ -169,21 +174,26 @@ public final class RouterCore {
             for(Map.Entry<String,List<String>> e:c.getHeaderFields().entrySet())
                 if(e.getKey()!=null&&e.getKey().equalsIgnoreCase("Set-Cookie")) r.setCookies.addAll(e.getValue());
             jar.store(r.setCookies,uri);
-            InputStream in=r.code>=400?c.getErrorStream():c.getInputStream();
+            in=r.code>=400?c.getErrorStream():c.getInputStream();
             if(in!=null){
                 ByteArrayOutputStream bos=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n;
                 while((n=in.read(buf))>0){ timeout(1); if(bos.size()+n>1048576){r.truncated=true;break;} bos.write(buf,0,n); }
-                in.close(); r.body=decode(bos.toByteArray(),r.contentType);
+                r.body=decode(bos.toByteArray(),r.contentType);
             }
-            c.disconnect(); return r;
+            return r;
+            } finally {
+                if(in!=null) try{in.close();}catch(Exception ignored){}
+                c.disconnect();
+            }
         }
         Resp request(String method, URI uri, byte[] body, URI referer, boolean xhr) throws Exception {
             Resp r=raw(method,uri,body,referer,xhr);
             for(int hop=0;hop<6;hop++){
                 if(!(r.code==301||r.code==302||r.code==303||r.code==307||r.code==308)) return r;
                 if(r.location==null||r.location.trim().isEmpty()) return r;
-                URI next=uri.resolve(r.location.trim());
-                if(!sameOrigin(base,next)) throw new SecurityException("redirect leaves router origin");
+                URI next=resolveAgainst(uri,r.location.trim());
+                if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فرفضنا متابعته."); throw new SecurityException("redirect leaves router origin");}
+                if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),"/",null,null);}
                 if((r.code==307||r.code==308)&&"POST".equals(method)) return r; // never resend credentials/body on redirect
                 String m=method; byte[] b=body;
                 if(r.code==303 || ((r.code==301||r.code==302)&&"POST".equals(method))){m="GET";b=null;}
@@ -202,6 +212,7 @@ public final class RouterCore {
                 Form form=chooseForm(page.body);
                 if(form==null) return done("no-login-form","وصلنا لجهاز، لكن ما لقيناش نموذج دخول معروف، فما بعتنا أي بيانات. تأكد من المتصفح أن العنوان ده راوترك.");
                 String scripts=fetchScripts(page);
+                for(String fx:fixtureSnippets(inlineScripts)) steps.add("fixture منقاة: "+fx);
                 if(scripts==null) return done("unknown-form","سكريبتات صفحة الدخول غير مكتملة القراءة (عدد أو حجم أو رد غير ناجح)، فالأدلة ناقصة وما بعتنا أي بيانات بدل التخمين.");
                 ScriptEvidence ev=analyzeScripts(scripts,form);
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
@@ -209,25 +220,29 @@ public final class RouterCore {
                     return done("need-credentials","لقينا صفحة الدخول. اكتب اسم مستخدم وكلمة مرور إعدادات الراوتر من الملصق — مش كلمة مرور الواي فاي.");
                 if(!"POST".equals(form.method)) return done("unknown-form","نموذج الدخول مش POST، فرفضنا إرسال كلمة المرور في رابط GET أو بطريقة غير مثبتة.");
                 boolean frm=form.has("Frm_Username")&&form.has("Frm_Password");
-                String passwordValue=pass;
-                if(true) { // no plaintext/unknown-form submission: every login needs script-proven transform
+                String passwordValue=pass; String loginToken="";
+                { // no plaintext/unknown-form submission: every login needs script-proven transform
                     if(!frm) return done("unknown-form","صفحة الدخول مش نموذج V3.5 المثبت، فما بعتنا كلمة مرور صريحة لصفحة مجهولة.");
                     if(ev.tokenEndpoint==null) return done("unknown-form","نموذج V3.5 موجود، لكن سكريبتات الصفحة ما أثبتتش مسار توكن الدخول، فما بعتنا أي بيانات بدل التخمين.");
                     if(ev.formula==null) return done("unknown-form","لقينا مسار التوكن، لكن سكريبتات الصفحة ما أثبتتش صيغة تحويل كلمة المرور أو حالة أحرف الهاش، فما بعتنا أي بيانات. دي حالة تحتاج التقاط طلب متصفح ناجح منقّى من الأسرار.");
-                    URI tokUri=page.uri.resolve(ev.tokenEndpoint);
-                    if(!sameOrigin(base,tokUri)) return done("rejected","مسار التوكن بيخرج بره الراوتر، فرفضنا الطلب.");
+                    if(ev.webSubmitPresent&&!ev.webSubmitComplete()) return done("unknown-form","أثبتنا صيغة الهاش، لكن عقد webSubmitForm غير مكتمل: بقية حقول addParameter أو action الإرسال غير مثبتة من السكريبتات، فما بعتنا أي بيانات تخمينًا. fixture المنقاة فوق فيها مقتطفات addParameter للمراجعة.");
+                    URI tokUri=resolveAgainst(page.uri,ev.tokenEndpoint);
+                    if(!sameOrigin(base,tokUri)) return done("rejected","مسار التوكن بيخرج بره الراوتر إلى "+safeTarget(tokUri)+"، فرفضنا الطلب.");
                     stage("extract-token","بنطلب توكن الدخول من الراوتر نفسه …");
                     Resp tok=request("GET",tokUri,null,page.uri,true);
                     String token=parseXmlToken(tok.body);
                     steps.add("رد التوكن: HTTP "+tok.code+"، بنية XML "+(token.isEmpty()?"غير مثبتة":"مثبتة")+".");
                     if(token.isEmpty()) return done("unknown-form","رد التوكن ما كانش XML بعنصر توكن واضح، فاعتبرناه غير مثبت وما بعتنا أي بيانات.");
+                    loginToken=token;
                     passwordValue=ev.formula.apply(pass,token);
                     stage("submit-login","أثبتنا صيغة التحويل من سكريبت الصفحة، وهنبعت نموذج الراوتر الفعلي مرة واحدة بس …");
                 }
-                List<Field> fields=buildFields(form,ev,passwordValue);
+                List<Field> fields=ev.webSubmitComplete()
+                    ? buildScriptFields(form,ev,passwordValue,loginToken)
+                    : buildFields(form,ev,passwordValue);
                 if(fields==null) return done("unknown-form","ما قدرناش نثبت قيم حقول الدخول من الصفحة والسكريبتات، فما بعتنا أي بيانات.");
-                URI action=resolveAction(page.uri,form.action);
-                if(!sameOrigin(base,action)) return done("rejected","نموذج الدخول بيبعت لعنوان مختلف عن الراوتر، فرفضنا الإرسال حماية لبياناتك.");
+                URI action=resolveAction(page.uri,ev.webSubmitComplete()?ev.scriptAction:form.action);
+                if(!sameOrigin(base,action)) return done("rejected","نموذج الدخول بيبعت لعنوان مختلف عن الراوتر إلى "+safeTarget(action)+"، فرفضنا الإرسال حماية لبياناتك.");
                 steps.add("الإرسال: "+form.method+" "+safePath(action)+"، الحقول (أسماء وأنواع فقط): "+fieldSummary(fields)+".");
                 byte[] body=formEncode(fields).getBytes(StandardCharsets.UTF_8);
                 lastPostAtMs=System.currentTimeMillis(); postSubmitted=true;
@@ -270,26 +285,37 @@ public final class RouterCore {
             return done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
         }
         String fetchScripts(Resp page){
-            StringBuilder all=new StringBuilder();
+            StringBuilder all=new StringBuilder(); boolean complete=true;
             Matcher inline=Pattern.compile("(?is)<script\\b([^>]*)>(.*?)</script>").matcher(page.body);
-            List<String> names=new ArrayList<>();
-            while(inline.find()){ if(!inline.group(1).toLowerCase(Locale.ROOT).contains("src=")) all.append('\n').append(inline.group(2)); }
+            int inlineCount=0; long inlineBytes=0;
+            StringBuilder inl=new StringBuilder(); while(inline.find()){ if(!inline.group(1).toLowerCase(Locale.ROOT).contains("src=")){inlineCount++;inlineBytes+=inline.group(2).getBytes(StandardCharsets.UTF_8).length;all.append('\n').append(inline.group(2));inl.append('\n').append(inline.group(2));} } inlineScripts=inl.toString();
             Matcher src=Pattern.compile("(?is)<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(page.body);
-            int count=0;
-            while(src.find()){
-                count++;
-                if(count>12) return null; // more scripts than we can prove: fail closed, never silently skip evidence
-                String s=firstNonNull(src.group(1),src.group(2),src.group(3)); if(s==null||s.trim().isEmpty())return null;
-                URI u=page.uri.resolve(decodeEntities(s.trim()));
-                if(!sameOrigin(base,u)) return null; // external script could hold/conflict with the contract
-                String name=safePath(u); name=name.substring(name.lastIndexOf('/')+1); if(!name.isEmpty())names.add(name);
+            List<String> srcs=new ArrayList<>(); while(src.find()) srcs.add(firstNonNull(src.group(1),src.group(2),src.group(3)));
+            steps.add("تشخيص السكريبتات: داخلية "+inlineCount+" ("+inlineBytes+" بايت)، خارجية "+srcs.size()+"، حد الإثبات 12.");
+            // Resolve against the FINAL page URL (after the http->https
+            // upgrade), honouring a same-origin <base href> if present.
+            // A relative src like "jquery/x.js" (no leading slash) must
+            // inherit scheme/host/port from that page, never be treated
+            // as a hostname (the 1.6 UnknownHostException on device).
+            URI scriptBase=page.uri;
+            Matcher bm=Pattern.compile("(?is)<base\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(page.body);
+            if(bm.find()){ try{ URI b=resolveAgainst(page.uri,decodeEntities(firstNonNull(bm.group(1),bm.group(2),bm.group(3)).trim()));
+                if(sameOrigin(base,b)) scriptBase=b; }catch(Exception ignored){} }
+            if(srcs.size()>12) complete=false;
+            for(int i=0;i<srcs.size();i++){
+                String raw=srcs.get(i); String label="سكريبت "+(i+1)+"/"+srcs.size()+": ";
+                if(raw==null||raw.trim().isEmpty()){steps.add(label+"src فارغ — غير مكتمل.");complete=false;continue;}
+                URI u; try{u=resolveAgainst(scriptBase,decodeEntities(raw.trim()));}catch(Exception e){steps.add(label+"مسار غير صالح — غير مكتمل.");complete=false;continue;}
+                if(!sameOrigin(base,u)){steps.add(label+safeTarget(u)+" — خارجي مرفوض، لم يُجلب.");complete=false;continue;}
+                if(i>=12){steps.add(label+safeTarget(u)+" — لم يُجلب لتجاوز حد 12.");continue;}
                 try{ Resp r=request("GET",u,null,page.uri,false);
-                    if(r.code<200||r.code>=300||r.truncated) return null;
-                    all.append('\n').append(r.body);
-                }catch(Exception e){ return null; }
+                    long bytes=r.body.getBytes(StandardCharsets.UTF_8).length;
+                    String reason=r.truncated?"مقطوع عند حد القراءة":(r.code<200||r.code>=300?"رد غير ناجح":"مكتمل");
+                    steps.add(label+safeTarget(u)+" — HTTP "+r.code+"، "+bytes+" بايت، "+reason+".");
+                    if(r.code<200||r.code>=300||r.truncated) complete=false; else all.append('\n').append(r.body);
+                }catch(Exception e){steps.add(label+safeTarget(u)+" — فشل جلب ("+e.getClass().getSimpleName()+")، غير مكتمل.");complete=false;}
             }
-            if(!names.isEmpty()) steps.add("سكريبتات خارجية (أسماء فقط): "+String.join("، ",names)+".");
-            return all.toString();
+            return complete?all.toString():null;
         }
         List<Field> buildFields(Form form, ScriptEvidence ev, String passwordValue){
             List<Field> out=new ArrayList<>(); boolean userDone=false,passDone=false;
@@ -319,6 +345,25 @@ public final class RouterCore {
                     out.add(new Field(name,ev.assignments.get(name),"hidden",false,false));
             }
             return userDone&&passDone?out:null;
+        }
+        /** Fields exactly as the page's webSubmitForm.addParameter calls
+         * prove them, in script order. Only called when complete. */
+        List<Field> buildScriptFields(Form form, ScriptEvidence ev, String passwordValue, String token){
+            List<Field> out=new ArrayList<>();
+            for(ScriptField sf:ev.scriptFields){
+                String v;
+                if(sf.kind.equals("user"))v=user;
+                else if(sf.kind.equals("hash"))v=passwordValue;
+                else if(sf.kind.equals("token"))v=token;
+                else if(sf.kind.equals("literal"))v=sf.value;
+                else if(sf.kind.startsWith("form:")){
+                    String fn=sf.kind.substring(5); v=null;
+                    for(Field f:form.fields)if(f.name.equals(fn)&&!f.disabled){v=f.value;break;}
+                    if(v==null)return null;
+                } else return null;
+                out.add(new Field(sf.name,v,"hidden",false,false));
+            }
+            return out.isEmpty()?null:out;
         }
         String diagnostics(Resp r, Form form){
             Form f=form!=null?form:chooseForm(r.body);
@@ -384,7 +429,8 @@ public final class RouterCore {
     }
     static URI resolveAction(URI page,String action){
         if(action==null||action.trim().isEmpty())return page;
-        return page.resolve(decodeEntities(action.trim()));
+        try{ return resolveAgainst(page,decodeEntities(action.trim())); }
+        catch(Exception e){ return URI.create("https://invalid.invalid/"); } // unparseable action fails same-origin, never guessed
     }
     static String fieldSummary(List<Field> fields){
         List<String> out=new ArrayList<>(); for(Field f:fields)out.add(f.name+":"+f.type+(f.disabled?"(disabled)":"")); return String.join("، ",out);
@@ -406,16 +452,53 @@ public final class RouterCore {
 
     /* ---------------- script evidence ---------------- */
     static final class Formula{
-        final boolean tokenFirst,upper;
-        Formula(boolean t,boolean u){tokenFirst=t;upper=u;}
-        String apply(String pass,String token)throws Exception{String h=sha256Hex(tokenFirst?token+pass:pass+token);return upper?h.toUpperCase(Locale.ROOT):h;}
-        public String toString(){return "SHA256("+(tokenFirst?"token+password":"password+token")+") hex "+(upper?"upper":"lower");}
+        final boolean tokenFirst,upper; final boolean doubleHash,innerUpper;
+        Formula(boolean t,boolean u){this(t,u,false,false);}
+        Formula(boolean t,boolean u,boolean d,boolean iu){tokenFirst=t;upper=u;doubleHash=d;innerUpper=iu;}
+        String apply(String pass,String token)throws Exception{
+            String pw=pass;
+            if(doubleHash){String ih=sha256Hex(pass);pw=innerUpper?ih.toUpperCase(Locale.ROOT):ih;}
+            String h=sha256Hex(tokenFirst?token+pw:pw+token);return upper?h.toUpperCase(Locale.ROOT):h;}
+        public String toString(){return doubleHash?("SHA256("+(tokenFirst?"token+":"")+"SHA256(password)"+(innerUpper?"Upper":"Lower")+(tokenFirst?"":"+token")+") hex "+(upper?"upper":"lower"))
+            :("SHA256("+(tokenFirst?"token+password":"password+token")+") hex "+(upper?"upper":"lower"));}
+    }
+    /** One webSubmitForm.addParameter(name, expr) with a classified value
+     * source. kind: user | hash | token | literal | form:<field> | unknown. */
+    static final class ScriptField{
+        final String name,kind,value;
+        ScriptField(String n,String k,String v){name=n;kind=k;value=v==null?"":v;}
     }
     static final class ScriptEvidence{
         String tokenEndpoint; Formula formula; String fakeValue;
         final Map<String,String> assignments=new LinkedHashMap<>();
+        // webSubmitForm contract (Ahmed's real V3.5 fixture): the browser
+        // builds Username/Password via addParameter instead of submitting
+        // the HTML form. Present-but-incomplete => never send.
+        boolean webSubmitPresent=false;
+        final List<ScriptField> scriptFields=new ArrayList<>();
+        // scriptAction: null = unproven; "" = proven empty action from the
+        // webSubmitForm definition itself, which browsers submit to the
+        // final page URL (resolveAction already maps "" to the page).
+        String scriptAction; boolean scriptActionConflict=false,scriptSubmitSeen=false;
+        void proveScriptAction(String a){
+            if(scriptAction==null&&!scriptActionConflict)scriptAction=a;
+            else if(scriptAction!=null&&!scriptAction.equals(a)){scriptAction=null;scriptActionConflict=true;}
+        }
+        boolean webSubmitComplete(){
+            if(!webSubmitPresent||scriptAction==null||!scriptSubmitSeen||scriptFields.isEmpty())return false;
+            boolean hasUser=false,hasHash=false;
+            for(ScriptField f:scriptFields){
+                if(f.kind.equals("unknown"))return false;
+                if(f.kind.equals("user"))hasUser=true;
+                if(f.kind.equals("hash"))hasHash=true;
+            }
+            return hasUser&&hasHash;
+        }
+        List<String> scriptFieldNames(){List<String> n=new ArrayList<>();for(ScriptField f:scriptFields)n.add(f.name+":"+f.kind);return n;}
         String summary(){return "مسار توكن "+(tokenEndpoint==null?"غير مثبت":"مثبت")+"، صيغة "+(formula==null?"غير مثبتة":formula)+
-            "، FakePasPassword "+(fakeValue==null?"غير مثبتة":"مثبتة من السكريبت")+"، حقول سكريبت مثبتة "+assignments.keySet();}
+            "، FakePasPassword "+(fakeValue==null?"غير مثبتة":"مثبتة من السكريبت")+"، حقول سكريبت مثبتة "+assignments.keySet()+
+            (webSubmitPresent?", webSubmitForm "+(webSubmitComplete()?"مكتمل":"غير مكتمل")+" حقول "+scriptFieldNames()+
+                " action "+(scriptAction==null?"غير مثبت":scriptAction.isEmpty()?"فارغ (الصفحة نفسها)":scriptAction.replaceAll("\\?.*","")):"");}
     }
     static ScriptEvidence analyzeScripts(String raw, Form form){
         ScriptEvidence ev=new ScriptEvidence();
@@ -434,36 +517,245 @@ public final class RouterCore {
             if(vals.size()==1)ev.assignments.put(name,vals.iterator().next());
         }
         if(form!=null&&form.has("action"))ev.assignments.remove("action");
-        // FakePasPassword proof: same strict adjacency; collect all, conflict=null.
+        // Alias tracing (strict): variables provably read from the password
+        // fields, or from a token/XML response, keep that identity. Unknown
+        // variables prove nothing.
+        Set<String> passVars=new LinkedHashSet<>(Arrays.asList("password","passwd","pwd","pass","frm_password","fakepaspassword"));
+        Set<String> tokVars=new LinkedHashSet<>(Arrays.asList("g_logintoken","logintoken","token","xmlobj","frm_logintoken","sessiontoken","_sessiontoken"));
+        Matcher alias=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*([^;]{1,160});").matcher(s);
+        // Strict identities for the bare-sha256 proof (real fixture):
+        // password read from Frm_Password itself, token = $(xml).text().
+        Set<String> frmPassVars=new LinkedHashSet<>(), xmlTextVars=new LinkedHashSet<>();
+        while(alias.find()){
+            String var=alias.group(1).toLowerCase(Locale.ROOT),rhs=alias.group(2).toLowerCase(Locale.ROOT);
+            if(rhs.contains("fakepaspassword")||rhs.contains("frm_password"))passVars.add(var);
+            else if(rhs.contains("logintoken")||rhs.contains("getelementsbytagname")||rhs.contains("responsexml"))tokVars.add(var);
+            if(rhs.contains("frm_password")&&!rhs.contains("fakepaspassword"))frmPassVars.add(var);
+            if(Pattern.compile("\\$\\s*\\(\\s*xml\\s*\\)\\s*\\.text\\s*\\(").matcher(rhs).find()){xmlTextVars.add(var);tokVars.add(var);}
+        }
+        // FakePasPassword proof: .val(x), .value=x, setAttribute/attr value.
+        // Collect all; conflict or unknown RHS => unproven, never guessed.
         Set<String> fakes=new LinkedHashSet<>();
-        Matcher fake=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?FakePasPassword[\"']\\s*\\)\\s*\\.val\\(\\s*([^)]*?)\\)|(?:getElementById\\(\\s*[\"']FakePasPassword[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?FakePasPassword)\\s*\\.value\\s*=(?!=)\\s*([^;]+))").matcher(s);
+        String fakeSel="(?:\\$\\(\\s*[\"']#?FakePasPassword[\"']\\s*\\)|getElementById\\(\\s*[\"']FakePasPassword[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?FakePasPassword|document\\.forms\\[[^\\]]+\\]\\.elements\\[\\s*[\"']FakePasPassword[\"']\\s*\\])";
+        Matcher fake=Pattern.compile("(?is)"+fakeSel+"\\s*(?:\\.val\\(\\s*([^)]*?)\\)|\\.value\\s*=(?!=)\\s*([^;]+)|\\.(?:setAttribute|attr)\\(\\s*[\"']value[\"']\\s*,\\s*([^)]*?)\\))").matcher(s);
         while(fake.find()){
-            String rhs=(fake.group(1)!=null?fake.group(1):fake.group(2)).trim();
-            if(rhs.isEmpty()||rhs.startsWith("="))continue; // .val() getter / == comparison is not assignment
+            String rhs=(fake.group(1)!=null?fake.group(1):fake.group(2)!=null?fake.group(2):fake.group(3)).trim();
+            if(rhs.isEmpty()||rhs.startsWith("="))continue;
             if(rhs.matches("[\"']\\s*[\"']"))fakes.add("");
-            else if(rhs.matches("[\"'][*•]+[\"']"))fakes.add(rhs.substring(1,rhs.length()-1));
+            else if(rhs.matches("[\"'][*\\u2022]+[\"']"))fakes.add(rhs.substring(1,rhs.length()-1));
             else if(rhs.toLowerCase(Locale.ROOT).contains("sha256"))fakes.add("__HASH__");
-            else if(rhs.toLowerCase(Locale.ROOT).contains("pass"))fakes.add("__PASSWORD__");
+            else if(containsVar(rhs.toLowerCase(Locale.ROOT),passVars))fakes.add("__PASSWORD__");
             else fakes.add("__UNKNOWN__");
         }
         if(fakes.size()==1&&!fakes.contains("__UNKNOWN__"))ev.fakeValue=fakes.iterator().next();
-        // Formula proof: sha256(a+b) with explicit hex case; conflicts=null.
+        // Real-fixture bare shape: SHA256Password=sha256(Password+xmlObj)
+        // with Password from Frm_Password and xmlObj=$(xml).text(), using
+        // the bundled js-sha256 library whose hex alphabet is lowercase
+        // ("0123456789abcdef" + JS_SHA256/sha224 markers). Lowercase is
+        // inferred from that library itself, not assumed for ZTE code in
+        // general: without the library markers, or without the hash
+        // variable being submitted via addParameter/Frm_Password, a bare
+        // sha256(...) still proves nothing.
+        boolean jsSha256Lib=s.contains("0123456789abcdef")&&
+            (s.contains("JS_SHA256")||Pattern.compile("(?i)sha224\\s*=").matcher(s).find()||s.contains(".sha256="));
+        Set<String> bareHashVars=new LinkedHashSet<>();
+        Matcher bareAssign=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*sha256\\s*\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\+\\s*([A-Za-z_$][\\w$]*)\\s*\\)\\s*;").matcher(s);
+        while(bareAssign.find()){
+            String a=bareAssign.group(2).toLowerCase(Locale.ROOT),b=bareAssign.group(3).toLowerCase(Locale.ROOT);
+            if(frmPassVars.contains(a)&&xmlTextVars.contains(b))bareHashVars.add(bareAssign.group(1).toLowerCase(Locale.ROOT));
+        }
+        parseWebSubmit(s,form,ev,bareHashVars,frmPassVars,xmlTextVars);
+        boolean bareTied=false;
+        for(ScriptField sf:ev.scriptFields)if(sf.kind.equals("hash"))bareTied=true;
+        if(!bareTied)for(String hv:bareHashVars)
+            if(Pattern.compile("(?is)(?:Frm_Password[^;]{0,80}\\.val\\(\\s*"+Pattern.quote(hv)+"\\s*\\)|Frm_Password\\s*\\.value\\s*=(?!=)\\s*"+Pattern.quote(hv)+"\\b)").matcher(s).find())bareTied=true;
+        boolean bareProven=jsSha256Lib&&!bareHashVars.isEmpty()&&bareTied;
+        // Formula proof. Accepted shapes, all requiring explicit hex case:
+        //  sha256(a+b).toUpper/LowerCase()          (also CryptoJS.SHA256)
+        //  sha256(sha256(pass).toUpper/LowerCase()+token).toUpper/LowerCase()
+        //  sha256(token+sha256(pass)...)...
+        // A bare sha256(...) with no case call proves nothing (the ZTE
+        // implementation's own case is not assumed), and conflicting
+        // formulas are ambiguous. Assignment target is not required because
+        // ZTE code often hashes into a variable first; identity of operands
+        // (password-field alias + token alias) is what is proven.
         Set<String> formulas=new LinkedHashSet<>(); Formula found=null;
-        Matcher sha=Pattern.compile("(?is)sha256\\s*\\(\\s*([^()]+?\\+[^()]+?)\\)\\s*(\\.toUpperCase\\s*\\(\\s*\\))?\\s*(\\.toLowerCase\\s*\\(\\s*\\))?").matcher(s);
+        Matcher dbl=Pattern.compile("(?is)(?:CryptoJS\\.)?sha256\\s*\\(\\s*(?:([^()+]{1,80}?)\\s*\\+\\s*)?(?:CryptoJS\\.)?sha256\\s*\\(\\s*([^()]+?)\\s*\\)\\s*(\\.toUpperCase\\s*\\(\\s*\\))?\\s*(\\.toLowerCase\\s*\\(\\s*\\))?\\s*(?:\\+\\s*([^()]+?))?\\s*\\)\\s*(\\.toUpperCase\\s*\\(\\s*\\))?\\s*(\\.toLowerCase\\s*\\(\\s*\\))?").matcher(s);
+        while(dbl.find()){
+            String before=dbl.group(1),inner=dbl.group(2).toLowerCase(Locale.ROOT),after=dbl.group(5);
+            if((before==null)==(after==null))continue;
+            if(!containsVar(inner,passVars))continue;
+            String tok=(before!=null?before:after).toLowerCase(Locale.ROOT);
+            if(!containsVar(tok,tokVars))continue;
+            Boolean innerUpper=dbl.group(3)!=null?Boolean.TRUE:dbl.group(4)!=null?Boolean.FALSE:null;
+            Boolean upper=dbl.group(6)!=null?Boolean.TRUE:dbl.group(7)!=null?Boolean.FALSE:null;
+            if(innerUpper==null||upper==null){formulas.add("nocase");continue;}
+            Formula f=new Formula(before!=null,upper,true,innerUpper);formulas.add(f.toString());found=f;
+        }
+        Matcher sha=Pattern.compile("(?is)(?:CryptoJS\\.)?sha256\\s*\\(\\s*([^()]+?\\+[^()]+?)\\)\\s*(\\.toUpperCase\\s*\\(\\s*\\))?\\s*(\\.toLowerCase\\s*\\(\\s*\\))?").matcher(s);
         while(sha.find()){
             String[] parts=sha.group(1).split("\\+");
             if(parts.length!=2)continue;
             String a=parts[0].toLowerCase(Locale.ROOT),b=parts[1].toLowerCase(Locale.ROOT);
-            boolean aPass=a.contains("pass")||a.contains("pwd"),bPass=b.contains("pass")||b.contains("pwd");
-            boolean aTok=a.contains("token")||a.contains("xml"),bTok=b.contains("token")||b.contains("xml");
+            if(a.contains("sha256")||b.contains("sha256"))continue; // nested handled above
+            boolean aPass=containsVar(a,passVars),bPass=containsVar(b,passVars);
+            boolean aTok=containsVar(a,tokVars),bTok=containsVar(b,tokVars);
             if(!((aPass&&bTok)||(aTok&&bPass)))continue;
-            Boolean upper=null;
-            if(sha.group(2)!=null)upper=true; else if(sha.group(3)!=null)upper=false;
-            if(upper==null){formulas.add("nocase");continue;}
-            Formula f=new Formula(aTok,upper); formulas.add(f.toString()); found=f;
+            Boolean upper=sha.group(2)!=null?Boolean.TRUE:sha.group(3)!=null?Boolean.FALSE:null;
+            if(upper==null){
+                // Only the proven js-sha256 fixture shape earns lowercase.
+                String av=a.trim(),bv=b.trim();
+                if(bareProven&&frmPassVars.contains(av)&&xmlTextVars.contains(bv)){
+                    Formula f=new Formula(false,false);formulas.add(f.toString());found=f;
+                } else formulas.add("nocase");
+                continue;
+            }
+            Formula f=new Formula(aTok,upper);formulas.add(f.toString());found=f;
         }
         if(formulas.size()==1&&found!=null)ev.formula=found;
         return ev;
+    }
+    /** Parse webSubmitForm usage: object creation, every addParameter in
+     * order, setAction/action=, and submit(). Anything unclassifiable
+     * stays "unknown" so webSubmitComplete() fails closed. */
+    static void parseWebSubmit(String s,Form form,ScriptEvidence ev,Set<String> hashVars,Set<String> frmPassVars,Set<String> xmlTextVars){
+        // Definition proof (Ahmed's complete 1.9 fixture): webSubmitForm
+        // creates a FORM with method POST, action="" and id "flogin", and
+        // exposes it as this.Form. An empty action submits to the final
+        // page URL itself in a browser, so "" is a proven action here --
+        // but only with this definition present; a bare submit() with no
+        // definition still proves nothing.
+        boolean defEmptyAction=
+            Pattern.compile("(?is)function\\s+webSubmitForm\\s*\\(\\s*\\)").matcher(s).find()&&
+            Pattern.compile("(?is)createElement\\(\\s*[\"']FORM[\"']\\s*\\)").matcher(s).find()&&
+            Pattern.compile("(?is)\\.method\\s*=(?!=)\\s*[\"']POST[\"']").matcher(s).find()&&
+            Pattern.compile("(?is)\\.action\\s*=(?!=)\\s*[\"']\\s*[\"']").matcher(s).find()&&
+            Pattern.compile("(?is)\\.id\\s*=(?!=)\\s*[\"']flogin[\"']").matcher(s).find()&&
+            Pattern.compile("(?is)this\\.Form\\s*=(?!=)\\s*this\\.CreateNewSubmitForm\\s*\\(\\s*\\)").matcher(s).find();
+        Matcher ctor=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*new\\s+webSubmitForm\\s*\\(\\s*([^)]*)\\)").matcher(s);
+        List<String> objs=new ArrayList<>();
+        while(ctor.find()){
+            ev.webSubmitPresent=true; objs.add(ctor.group(1));
+            String arg=ctor.group(2).trim();
+            if(arg.matches("[\"'][^\"']*[\"']"))
+                ev.proveScriptAction(arg.substring(1,arg.length()-1));
+            else if(arg.isEmpty()&&defEmptyAction)
+                ev.proveScriptAction("");
+        }
+        if(!ev.webSubmitPresent&&s.contains("addParameter"))ev.webSubmitPresent=true; // present but object unproven
+        for(String obj:objs){
+            String q=Pattern.quote(obj);
+            Matcher ap=Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*addParameter\\s*\\(").matcher(s);
+            while(ap.find()){
+                int open=ap.end()-1,close=matchingParen(s,open);
+                if(close<0){ev.scriptFields.add(new ScriptField("?","unknown",""));continue;}
+                List<String> args=splitArgs(s.substring(open+1,close));
+                if(args.size()!=2||!args.get(0).trim().matches("[\"'][A-Za-z0-9_.-]+[\"']")){
+                    ev.scriptFields.add(new ScriptField("?","unknown",""));continue;
+                }
+                String name=args.get(0).trim(); name=name.substring(1,name.length()-1);
+                ev.scriptFields.add(classifyScriptField(name,args.get(1).trim(),form,hashVars,xmlTextVars));
+            }
+            Matcher sa=Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*(?:setAction|setUrl|setURL)\\s*\\(\\s*[\"']([^\"']*)[\"']\\s*\\)").matcher(s);
+            while(sa.find())ev.proveScriptAction(sa.group(1));
+            Matcher aa=Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*(?:Form\\s*\\.\\s*)?action\\s*=(?!=)\\s*[\"']([^\"']*)[\"']").matcher(s);
+            while(aa.find())ev.proveScriptAction(aa.group(1));
+            // Real fixture submits via LoginFormObj.Form.submit().
+            if(Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*(?:Form\\s*\\.\\s*)?(?:submit|post|send)\\s*\\(").matcher(s).find())
+                ev.scriptSubmitSeen=true;
+        }
+        // Multiple submit objects with parameters = ambiguous contract.
+        if(objs.size()>1&&!ev.scriptFields.isEmpty())
+            ev.scriptFields.add(new ScriptField("?","unknown",""));
+    }
+    static ScriptField classifyScriptField(String name,String expr,Form form,Set<String> hashVars,Set<String> xmlTextVars){
+        String low=expr.toLowerCase(Locale.ROOT);
+        if(expr.matches("[\"'][^\"']*[\"']"))return new ScriptField(name,"literal",expr.substring(1,expr.length()-1));
+        if(expr.matches("-?[0-9]+"))return new ScriptField(name,"literal",expr);
+        if(hashVars.contains(low))return new ScriptField(name,"hash","");
+        if(xmlTextVars.contains(low))return new ScriptField(name,"token","");
+        if(low.contains("frm_username"))return new ScriptField(name,"user","");
+        // $("#Field").val() / getElementById('Field').value / Field.value
+        Matcher fm=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?([A-Za-z0-9_.-]+)[\"']\\s*\\)\\s*\\.val\\(\\s*\\)|getElementById\\(\\s*[\"']([A-Za-z0-9_.-]+)[\"']\\s*\\)\\s*\\.value|(?:document\\.[A-Za-z_$][\\w$]*\\.)?([A-Za-z_$][\\w$]*)\\s*\\.value)").matcher(expr);
+        if(fm.find()){
+            String fn=firstNonNull(fm.group(1),fm.group(2),fm.group(3));
+            if(fn.equals("Frm_Username"))return new ScriptField(name,"user","");
+            // Password fields are never copied raw; only the proven hash.
+            if(fn.equals("Frm_Password")||fn.equals("FakePasPassword"))return new ScriptField(name,"unknown","");
+            if(form!=null&&form.has(fn))return new ScriptField(name,"form:"+fn,"");
+        }
+        return new ScriptField(name,"unknown","");
+    }
+    static int matchingParen(String s,int open){
+        int depth=0; char quote=0;
+        for(int i=open;i<s.length();i++){char c=s.charAt(i);
+            if(quote!=0){if(c=='\\')i++;else if(c==quote)quote=0;continue;}
+            if(c=='"'||c=='\''||c=='`'){quote=c;continue;}
+            if(c=='(')depth++; else if(c==')'){depth--;if(depth==0)return i;}
+        }
+        return -1;
+    }
+    static List<String> splitArgs(String s){
+        List<String> out=new ArrayList<>(); int depth=0,start=0; char quote=0;
+        for(int i=0;i<s.length();i++){char c=s.charAt(i);
+            if(quote!=0){if(c=='\\')i++;else if(c==quote)quote=0;continue;}
+            if(c=='"'||c=='\''||c=='`'){quote=c;continue;}
+            if(c=='('||c=='['||c=='{')depth++;
+            else if(c==')'||c==']'||c=='}')depth--;
+            else if(c==','&&depth==0){out.add(s.substring(start,i));start=i+1;}
+        }
+        out.add(s.substring(start)); return out;
+    }
+    static boolean containsVar(String expr,Set<String> vars){
+        for(String v:vars) if(Pattern.compile("(?<![\\w$])"+Pattern.quote(v)+"(?![\\w$])").matcher(expr).find())return true;
+        return false;
+    }
+    /**
+     * Sanitised fixture snippets from INLINE scripts only, around the login
+     * keywords, so Ahmed/models can read the real firmware code shape.
+     * Long quoted literals, hex/base64 blobs, URL queries and values assigned
+     * to password/token/key/secret names are redacted; code structure,
+     * identifiers and short literals (field names, paths) are kept.
+     */
+    static List<String> fixtureSnippets(String inline){
+        List<String> out=new ArrayList<>();
+        if(inline==null||inline.isEmpty())return out;
+        String s=stripComments(inline);
+        // Priority: the whole webSubmitForm block (every addParameter,
+        // setAction/action, submit) so the remaining fields and action
+        // are readable in one snippet, not truncated at 420 chars.
+        List<int[]> spans=new ArrayList<>(); List<Integer> caps=new ArrayList<>();
+        Matcher ws=Pattern.compile("(?i)webSubmitForm|addParameter|setAction|\\.submit\\s*\\(").matcher(s);
+        while(ws.find()&&spans.size()<20){
+            int a=Math.max(0,ws.start()-160),b=Math.min(s.length(),ws.end()+900);
+            boolean overlap=false;
+            for(int i=0;i<spans.size();i++){int[] sp=spans.get(i);
+                if(a<sp[1]&&b>sp[0]){sp[0]=Math.min(sp[0],a);sp[1]=Math.max(sp[1],b);overlap=true;break;}}
+            if(!overlap){spans.add(new int[]{a,b});caps.add(1800);}
+        }
+        int priority=spans.size();
+        Matcher kw=Pattern.compile("(?i)Frm_Password|FakePasPassword|sha256|logintoken").matcher(s);
+        while(kw.find()&&spans.size()<40){
+            int a=Math.max(0,kw.start()-110),b=Math.min(s.length(),kw.end()+150);
+            boolean covered=false;
+            for(int i=0;i<priority;i++){int[] sp=spans.get(i);if(a>=sp[0]&&b<=sp[1]){covered=true;break;}}
+            if(covered)continue;
+            boolean overlap=false;
+            for(int i=priority;i<spans.size();i++){int[] sp=spans.get(i);
+                if(a<sp[1]&&b>sp[0]){sp[0]=Math.min(sp[0],a);sp[1]=Math.max(sp[1],b);overlap=true;break;}}
+            if(!overlap){spans.add(new int[]{a,b});caps.add(420);}
+        }
+        for(int i=0;i<spans.size();i++){
+            if(out.size()>=12)break;
+            int[] sp=spans.get(i);
+            String snip=s.substring(sp[0],Math.min(sp[1],sp[0]+caps.get(i))).replaceAll("\\s+"," ").trim();
+            snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|passwd|pwd|token|secret|key)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
+            snip=snip.replaceAll("(?i)(password|passwd|pwd|token|secret|key)(\\s*[:=]\\s*)[\"'][^\"']*[\"']","$1$2'[REDACTED]'");
+            snip=snip.replaceAll("[\"'][A-Za-z0-9+/=_-]{32,}[\"']","'[REDACTED-LONG]'");
+            snip=snip.replaceAll("\\?[^\\s\"']*","?[REDACTED-QUERY]");
+            if(!out.contains(snip))out.add(snip);
+        }
+        return out;
     }
     static String stripComments(String s){
         StringBuilder out=new StringBuilder(); int i=0; char quote=0;
@@ -497,12 +789,16 @@ public final class RouterCore {
         return true;
     }
     static String parseXmlToken(String body){
-        if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.toLowerCase(Locale.ROOT).contains("<!doctype")||body.contains("Frm_Password"))return "";
+        if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.toLowerCase(Locale.ROOT).contains("<!doctype")||body.toLowerCase(Locale.ROOT).contains("<!entity")||body.contains("Frm_Password"))return "";
         try{
             DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
             try{f.setNamespaceAware(false);}catch(Exception ignored){}
             try{f.setXIncludeAware(false);}catch(Exception ignored){} // some Android parsers reject this; DOCTYPE already rejected above
             try{f.setExpandEntityReferences(false);}catch(Exception ignored){}
+            try{f.setValidating(false);}catch(Exception ignored){}
+            // Isolated: some Android parsers reject this feature. Failure must
+            // not abort token parsing; DOCTYPE/ENTITY already rejected above.
+            try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd",false);}catch(Exception ignored){}
@@ -525,11 +821,66 @@ public final class RouterCore {
 
     /* ---------------- misc ---------------- */
     static boolean sameOrigin(URI a,URI b){
-        return a.getScheme().equalsIgnoreCase(b.getScheme())&&a.getHost()!=null&&a.getHost().equalsIgnoreCase(b.getHost())&&port(a)==port(b);
+        return a!=null&&b!=null&&a.getScheme()!=null&&a.getScheme().equalsIgnoreCase(b.getScheme())&&a.getHost()!=null&&a.getHost().equalsIgnoreCase(b.getHost())&&port(a)==port(b);
+    }
+    /**
+     * Resolve a possibly-relative reference against the final page URL.
+     * Built explicitly instead of URI.resolve so a path-relative src
+     * ("jquery/x.js", no leading slash) always inherits the page's
+     * scheme/host/port and is never mistaken for a hostname, on any
+     * runtime. Absolute and protocol-relative references are returned
+     * as-is for the caller's same-origin check to judge; fragments are
+     * dropped, query strings preserved.
+     */
+    static URI resolveAgainst(URI page,String raw) throws URISyntaxException {
+        String ref=raw==null?"":raw.trim();
+        if(ref.isEmpty()) return page;
+        URI rel=new URI(ref);
+        if(rel.isAbsolute()) return rel.normalize();
+        if(ref.startsWith("//")) return new URI(page.getScheme()+":"+ref).normalize();
+        String relPath=rel.getPath()==null?"":rel.getPath();
+        String merged;
+        if(relPath.startsWith("/")) merged=relPath;
+        else if(relPath.isEmpty()) merged=page.getPath()==null||page.getPath().isEmpty()?"/":page.getPath();
+        else {
+            String basePath=page.getPath()==null||page.getPath().isEmpty()?"/":page.getPath();
+            int slash=basePath.lastIndexOf('/');
+            merged=(slash>=0?basePath.substring(0,slash+1):"/")+relPath;
+        }
+        String norm=new URI(null,null,merged,null).normalize().getPath();
+        if(norm==null||norm.isEmpty()) norm="/";
+        if(!norm.startsWith("/")) norm="/"+norm;
+        return new URI(page.getScheme(),null,page.getHost(),page.getPort(),norm,rel.getQuery(),null);
+    }
+    static boolean isHttpsUpgrade(URI a,URI b){return "http".equalsIgnoreCase(a.getScheme())&&"https".equalsIgnoreCase(b.getScheme())&&a.getHost()!=null&&a.getHost().equalsIgnoreCase(b.getHost())&&port(a)==80&&port(b)==443;}
+    static boolean allowedTransition(URI a,URI b){return sameOrigin(a,b)||isHttpsUpgrade(a,b);}
+    static String spkiPin(X509Certificate cert)throws Exception{byte[] d=MessageDigest.getInstance("SHA-256").digest(cert.getPublicKey().getEncoded());return "sha256/"+Base64.getEncoder().encodeToString(d);}
+    // TOFU pinning: first self-signed cert for this exact router host is
+    // pinned (fingerprint shown in steps); later mismatch is rejected.
+    // Never trust-all: expiry is checked, host must be the gateway IP,
+    // and a changed key fails closed. Reset by clearing app data.
+    static void applyTlsPinning(HttpsURLConnection c,URI uri,List<String> steps)throws Exception{
+        final String host=uri.getHost();
+        TrustManager[] tms={new X509TrustManager(){
+            public void checkClientTrusted(X509Certificate[] chain,String auth)throws CertificateException{throw new CertificateException("client certs not accepted");}
+            public void checkServerTrusted(X509Certificate[] chain,String auth)throws CertificateException{
+                if(chain==null||chain.length==0)throw new CertificateException("empty chain");
+                try{chain[0].checkValidity();}catch(Exception e){throw new CertificateException("router cert expired/not yet valid");}
+                String pin; try{pin=spkiPin(chain[0]);}catch(Exception e){throw new CertificateException("pin failed");}
+                CertPinStore store=certPinStore; String known=store==null?null:store.get(host);
+                if(known==null){ if(store!=null)store.put(host,pin); steps.add("شهادة الراوتر ذاتية التوقيع غالبًا؛ ثبّتناها أول استخدام (TOFU) لـ"+host+" بصمة "+pin+"، وأي تغيير بعد كده هيترفض."); }
+                else if(!known.equals(pin)) throw new CertificateException("router cert pin mismatch");
+            }
+            public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+        }};
+        SSLContext ctx=SSLContext.getInstance("TLS"); ctx.init(null,tms,null);
+        c.setSSLSocketFactory(ctx.getSocketFactory());
+        c.setHostnameVerifier(new HostnameVerifier(){public boolean verify(String h,SSLSession session){return h!=null&&h.equalsIgnoreCase(host);}});
     }
     static int port(URI u){return u.getPort()>=0?u.getPort():("https".equalsIgnoreCase(u.getScheme())?443:80);}
     static String origin(URI u){return u.getScheme()+"://"+u.getHost()+(u.getPort()>=0?":"+u.getPort():"");}
     static String safePath(URI u){String p=u.getPath();return p==null||p.isEmpty()?"/":p;}
+    static String safeTarget(URI u){return u.getScheme()+"://"+u.getHost()+":"+port(u)+safePath(u);}
     static String titleOf(String html){Matcher m=Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html==null?"":html);return m.find()?decodeEntities(m.group(1)).replaceAll("\\s+"," ").trim():"";}
     static String decode(byte[] bytes,String contentType){
         String cs=null;
