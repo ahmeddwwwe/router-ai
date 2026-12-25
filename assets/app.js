@@ -622,13 +622,12 @@ function sanitizeState(raw) {
   if (Array.isArray(raw.log)) {
     out.log = raw.log.slice(0, MAX_LOG)
       .filter((l) => l && typeof l.text === "string")
-      .map((l) => ({ at: str(l.at, 40) || new Date(0).toISOString(), text: l.text.slice(0, 300) }));
+      .map((l) => ({ at: str(l.at, 40) || new Date(0).toISOString(),
+        text: redactSecrets(l.text).slice(0, 300) }));
   }
-  if (Array.isArray(raw.chat)) {
-    out.chat = raw.chat.slice(-MAX_CHAT)
-      .filter((m) => m && (m.role === "user" || m.role === "bot") && typeof m.text === "string")
-      .map((m) => ({ role: m.role, text: m.text.slice(0, 2000) }));
-  }
+  /* Chat is session-only: user text may contain pasted secrets, so it is
+     never restored from storage and never serialized/exported. */
+  out.chat = [];
   if (!out.devices.some((dev) => dev.id === out.primaryDeviceId))
     out.primaryDeviceId = out.devices.length ? out.devices[0].id : null;
   return out;
@@ -652,8 +651,14 @@ function parseSavedState(text) {
 
 /* The ONLY shape allowed into localStorage / backup export: sanitized,
    secret-free (recursively), chat/log capped. */
+function redactSecrets(text) {
+  return String(text == null ? "" : text)
+    .replace(/(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,})/g, "<redacted>")
+    .replace(/((?:password|passwd|api[-_ ]?key|token|secret|باسورد|كلمة المرور)\s*[:=]\s*)\S+/gi, "$1<redacted>");
+}
 function serializeState(state) {
   const clean = sanitizeState(state);
+  clean.chat = [];
   const strip = (v) => {
     if (Array.isArray(v)) return v.map(strip);
     if (v && typeof v === "object") {
@@ -684,7 +689,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateQuotaInput, validateDeviceQuotaInput, pickProvider, strangerDecision,
     diagnoseSlow, formatGB, formatMbps, CAPABILITIES, clamp, isNum,
     defaultState, sanitizeState, parseSavedState, serializeState,
-    generateDemoPassword, STATE_VERSION, MAX_CHAT, DNS_KEYS
+    generateDemoPassword, redactSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
   };
 }
 
