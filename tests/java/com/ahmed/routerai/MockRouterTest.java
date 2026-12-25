@@ -133,7 +133,16 @@ public class MockRouterTest {
         check("N analyze fake getter ignored",RouterCore.analyzeScripts("var x=$('#FakePasPassword').val();$('#Frm_Password').val(sha256(p));",hf).fakeValue==null);
         check("N analyze conflicting formula",RouterCore.analyzeScripts("sha256(Password+g_loginToken).toLowerCase();sha256(g_loginToken+Password).toUpperCase();",hf).formula==null);
         check("N ajax root token rejected",RouterCore.parseXmlToken("<ajax_response_xml_root>12345678</ajax_response_xml_root>").isEmpty());
+        RouterCore.Transport ext=(m,u,bb,ref,x,jar,sess2)->resp(302,"","Location","https://192.168.1.10/login?token=SECRETQ");
+        RouterCore.resetGuardForTest(); RouterCore.Result rext=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,ext);
+        check("N external redirect diag no query",rext.verdict.equals("rejected")&&String.join(" ",rext.steps).contains("https://192.168.1.10:443/login")&&!String.join(" ",rext.steps).contains("SECRETQ"));
         // start.ghtml alone, no form/marker => unknown, not success (via 307 case verdict already) 
+        check("https upgrade same host allowed",RouterCore.allowedTransition(URI.create("http://192.168.1.1/"),URI.create("https://192.168.1.1/")));
+        check("https downgrade rejected",!RouterCore.allowedTransition(URI.create("https://192.168.1.1/"),URI.create("http://192.168.1.1/")));
+        check("https upgrade other host rejected",!RouterCore.allowedTransition(URI.create("http://192.168.1.1/"),URI.create("https://192.168.1.10/")));
+        RouterCore.Transport up=(m,u,bb,ref,x,jar,sess2)->{ if(u.getScheme().equals("http"))return resp(302,"","Location","https://192.168.1.1:443/"); return resp(200,"<html><title>ZXHN H168N V3.5</title></html>"); };
+        RouterCore.resetGuardForTest(); RouterCore.Result rup=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,up);
+        check("302 http->https same router followed",rup.verdict.equals("no-login-form")&&String.join(" ",rup.steps).contains("HTTPS"));
         check("N cleartext gateway allowlist",RouterCore.connect("192.168.1.2","a","secret",null).verdict.equals("rejected"));
         // 1.1 fixes: verdict substrings, Fake ==, hidden user, scripts cap/truncated, cookie Expires
         check("N fake == comparison not assignment",RouterCore.analyzeScripts("document.getElementById('FakePasPassword').value == '';",hf).fakeValue==null);
@@ -152,11 +161,11 @@ public class MockRouterTest {
         check("N cookie Expires RFC1123 parsed",ch.contains("NEW=1")&&!ch.contains("OLD=1"));
         final boolean[] wPosted={false};
         RouterCore.Transport w=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
-          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=<redacted>");
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var h=sha256(pwd+xmlObj).toLowerCase();document.getElementById('FakePasPassword').value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
           if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
           if(pp.equals("/go")){wPosted[0]=true;return resp(200,"<html>Logout want unwanted dslx</html>");}
           return resp(200,"<html>Logout want unwanted</html>"); };
-        RouterCore.resetGuardForTest(); check("N verdict want is not WAN",!RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("login-ok"));
+        RouterCore.resetGuardForTest(); check("N verdict want is not WAN",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("login-failed")&&wPosted[0]); // POST reached verdict
         StringBuilder many=new StringBuilder("<html><head>");
         for(int i=0;i<13;i++)many.append("<script src='/js/s").append(i).append(".js'></script>");
         many.append("</head><body><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
@@ -167,6 +176,123 @@ public class MockRouterTest {
           if(u.getPath().equals("/"))return resp(200,"<script src='/js/a.js'></script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
           RouterCore.Resp rr=resp(200,"var u='/t/logintoken_lua.lua';"); rr.truncated=true; return rr; };
         RouterCore.resetGuardForTest(); mPosted[0]=false; check("N truncated script fail closed",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,tt).verdict.equals("unknown-form")&&!mPosted[0]);
+        // 1.7: relative script src without leading slash (Ahmed's 1.6
+        // UnknownHostException: jquery/... on the https-upgraded page).
+        check("R resolve jquery no slash inherits https host",
+            RouterCore.resolveAgainst(URI.create("https://192.168.1.1:443/"),"jquery/jquery-1.7.2.min.js")
+                .equals(URI.create("https://192.168.1.1:443/jquery/jquery-1.7.2.min.js")));
+        check("R resolve relative in subdir",
+            RouterCore.resolveAgainst(URI.create("https://192.168.1.1/login/page.ghtml"),"js/a.js?v=1#x")
+                .equals(URI.create("https://192.168.1.1/login/js/a.js?v=1")));
+        check("R resolve dotdot normalized",
+            RouterCore.resolveAgainst(URI.create("https://192.168.1.1/login/page.ghtml"),"../jquery/a.js")
+                .equals(URI.create("https://192.168.1.1/jquery/a.js")));
+        check("R resolve protocol-relative judged external",
+            !RouterCore.sameOrigin(URI.create("https://192.168.1.1/"),
+                RouterCore.resolveAgainst(URI.create("https://192.168.1.1/"),"//evil.example/x.js")));
+        final List<String> scriptUris=new ArrayList<>(); final boolean[] rPosted={false};
+        RouterCore.Transport rt=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(u.getScheme().equals("http"))return resp(302,"","Location","https://192.168.1.1:443/");
+          if(pp.equals("/")&&m.equals("POST")){rPosted[0]=true;return resp(200,"<html>Logout WAN DSL</html>");}
+          if(pp.equals("/"))return resp(200,"<html><head><title>ZXHN H168N V3.5</title>"
+            +"<script src='jquery/jquery-1.7.2.min.js'></script>"
+            +"<script src=\"jquery/jquery.validate.min.js\"></script>"
+            +"<script>var u='function_module/login_module/login_page/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script></head>"
+            +"<body><form method='post' action=''><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
+          if(pp.startsWith("/jquery/")){scriptUris.add(u.toString());return resp(200,"var jq=1;");}
+          if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rr=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,rt);
+        check("R relative jquery scripts fetched from router https",scriptUris.equals(List.of(
+            "https://192.168.1.1:443/jquery/jquery-1.7.2.min.js",
+            "https://192.168.1.1:443/jquery/jquery.validate.min.js")));
+        check("R relative token+action login ok",rr.verdict.equals("login-ok")&&rPosted[0]);
+        check("R script diagnostics show host",String.join(" ",rr.steps).contains("https://192.168.1.1:443/jquery/jquery-1.7.2.min.js"));
+
+        // 1.8: wider ZTE shapes, still fail-closed; sanitised fixture snippets
+        check("F alias password var formula",RouterCore.analyzeScripts("var x9=FakePasPassword.value;Frm_Password.value=sha256(x9+g_loginToken).toUpperCase();",hf).formula!=null);
+        check("F CryptoJS formula",RouterCore.analyzeScripts("var Password=FakePasPassword.value;Frm_Password.value=CryptoJS.SHA256(Password+g_loginToken).toLowerCase();",hf).formula!=null);
+        RouterCore.ScriptEvidence dblEv=RouterCore.analyzeScripts("var Password=FakePasPassword.value;Frm_Password.value=sha256(sha256(Password).toUpperCase()+g_loginToken).toUpperCase();",hf);
+        check("F double hash formula",dblEv.formula!=null&&dblEv.formula.doubleHash);
+        check("F double hash no inner case unproven",RouterCore.analyzeScripts("var Password=FakePasPassword.value;sha256(sha256(Password)+g_loginToken).toUpperCase();",hf).formula==null);
+        check("F unknown vars unproven",RouterCore.analyzeScripts("sha256(alpha+beta).toLowerCase();",hf).formula==null);
+        check("F fake setAttribute empty", "".equals(RouterCore.analyzeScripts("document.getElementById('FakePasPassword').setAttribute('value','');",hf).fakeValue));
+        check("F fake attr stars", "****".equals(RouterCore.analyzeScripts("$('#FakePasPassword').attr('value','****');",hf).fakeValue));
+        check("F fake unknown rhs unproven",RouterCore.analyzeScripts("FakePasPassword.value=computeSomething();",hf).fakeValue==null);
+        java.util.List<String> fx=RouterCore.fixtureSnippets("var Password='hunter2secret';var u='/x/logintoken_lua.lua?sid=ABC123';Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';var blob='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';");
+        String fxj=String.join(" ",fx);
+        check("F fixture shows code shape",fxj.contains("sha256(Password+g_loginToken)")&&fxj.contains("FakePasPassword"));
+        check("F fixture redacts secrets",!fxj.contains("hunter2secret")&&!fxj.contains("ABC123")&&!fxj.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+        // 1.9: Ahmed's real fixture shape. js-sha256 lowercase alphabet,
+        // xmlObj=$(xml).text(), Password from Frm_Password,
+        // SHA256Password=sha256(Password+xmlObj), webSubmitForm fields.
+        String lib="var n='0123456789abcdef';var JS_SHA256_NO_COMMON_JS=1;l.sha224=d(!0);";
+        // 2.0 exact contract from Ahmed's complete 1.9 fixture: definition
+        // creates FORM method POST action="" id flogin as this.Form;
+        // g_loginToken adds only Username, Password hash, action=login,
+        // then LoginFormObj.Form.submit() (empty action = page itself).
+        String wsDef="function webSubmitForm(){this.CreateNewSubmitForm=function(){var submitForm=document.createElement('FORM');"
+            +"document.body.appendChild(submitForm);submitForm.method='POST';submitForm.action='';submitForm.id='flogin';return submitForm;};"
+            +"this.createNewFormElement=function(elementName,elementValue){var newElement=document.createElement('INPUT');"
+            +"newElement.setAttribute('name',elementName);newElement.setAttribute('value',elementValue);newElement.setAttribute('type','hidden');return newElement;};"
+            +"this.addParameter=function(sName,sValue){var ele=this.createNewFormElement(sName,sValue);this.Form.appendChild(ele);};"
+            +"this.Form=this.CreateNewSubmitForm();}";
+        String gLogin=wsDef+"function g_loginToken(xml){var xmlObj=$(xml).text();var Password=$('#Frm_Password').val();"
+            +"var SHA256Password=sha256(Password+xmlObj);var LoginFormObj=new webSubmitForm();"
+            +"LoginFormObj.addParameter('Username',$('#Frm_Username').val());"
+            +"LoginFormObj.addParameter('Password',SHA256Password);"
+            +"LoginFormObj.addParameter('action','login');"
+            +"LoginFormObj.Form.submit();}"
+            +"var loadAllowAddr='/function_module/login_module/login_page/logintoken_lua.lua';";
+        RouterCore.ScriptEvidence realEv=RouterCore.analyzeScripts(lib+gLogin,hf);
+        check("G bare js-sha256 formula lower proven",realEv.formula!=null&&!realEv.formula.upper&&!realEv.formula.tokenFirst);
+        check("G webSubmit complete fields+empty action",realEv.webSubmitComplete()&&"".equals(realEv.scriptAction)
+            &&realEv.scriptFieldNames().equals(List.of("Username:user","Password:hash","action:literal")));
+        check("G bare without library unproven",RouterCore.analyzeScripts(gLogin,hf).formula==null);
+        check("G bare without addParameter tie unproven",RouterCore.analyzeScripts(lib
+            +"function g_loginToken(xml){var xmlObj=$(xml).text();var Password=$('#Frm_Password').val();var SHA256Password=sha256(Password+xmlObj);}",hf).formula==null);
+        // Same usage without the definition: empty action unproven.
+        String gIncomplete=gLogin.replace(wsDef,"");
+        RouterCore.ScriptEvidence incEv=RouterCore.analyzeScripts(lib+gIncomplete,hf);
+        check("G webSubmit no definition incomplete",incEv.webSubmitPresent&&!incEv.webSubmitComplete()&&incEv.formula!=null);
+        check("G empty action summary",realEv.summary().contains("action فارغ"));
+        java.util.List<String> gfx=RouterCore.fixtureSnippets(lib+gLogin+"LoginFormObj.addParameter('Password','hunter2secret');");
+        String gfxj=String.join(" ",gfx);
+        check("G fixture shows all addParameter+action",gfxj.contains("addParameter('Username'")&&gfxj.contains("addParameter('Password',SHA256Password)")
+            &&gfxj.contains("addParameter('action','login')")&&gfxj.contains("Form.submit()"));
+        check("G fixture redacts literal password param",!gfxj.contains("hunter2secret"));
+        final byte[][] gPosted={null}; final String[] gPath={""};
+        RouterCore.Transport gt=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(u.getScheme().equals("http"))return resp(302,"","Location","https://192.168.1.1:443/");
+          if(pp.equals("/")&&m.equals("POST")){gPosted[0]=bb;gPath[0]=pp;return resp(200,"<html>Logout WAN DSL</html>");}
+          if(pp.equals("/"))return resp(200,"<html><head><title>ZXHN H168N V3.5</title><script>"+lib+gLogin+"</script></head>"
+            +"<body><form method='post' action=''><input type='hidden' name='IF_LogOff' value='0'>"
+            +"<input name='Frm_Username'><input type='password' name='Frm_Password'>"
+            +"<input type='password' name='FakePasPassword'></form></body></html>");
+          if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))
+            return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>","Content-Type","text/xml");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rg=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","p@ss word",null,gt);
+        Map<String,List<String>> gf=form(gPosted[0]);
+        check("G real-shape login ok via webSubmit",rg.verdict.equals("login-ok")&&gPath[0].equals("/"));
+        check("G posted Username/Password hash lower",gf.getOrDefault("Username",List.of()).equals(List.of("admin"))
+            &&gf.getOrDefault("Password",List.of()).equals(List.of(RouterCore.sha256Hex("p@ss word"+"tok12345"))));
+        check("G posted script fields only",gf.getOrDefault("action",List.of()).equals(List.of("login"))
+            &&gf.size()==3
+            &&!gf.containsKey("Frm_Username")&&!gf.containsKey("Frm_Password")&&!gf.containsKey("FakePasPassword"));
+        final boolean[] giPosted={false};
+        RouterCore.Transport git=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/")&&m.equals("POST"))giPosted[0]=true;
+          if(pp.equals("/"))return resp(200,"<html><head><title>ZXHN H168N V3.5</title><script>"+lib+gIncomplete+"</script></head>"
+            +"<body><form method='post' action=''><input name='Frm_Username'><input type='password' name='Frm_Password'>"
+            +"<input type='password' name='FakePasPassword'></form></body></html>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rgi=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","secret",null,git);
+        check("G incomplete webSubmit sends nothing",rgi.verdict.equals("unknown-form")&&!giPosted[0]
+            &&String.join(" ",rgi.steps).contains("addParameter('Username'"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
