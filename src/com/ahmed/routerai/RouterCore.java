@@ -306,6 +306,8 @@ public final class RouterCore {
         int readCap=1048576;
         /** Query-bearing candidates seen but never fetched (evidence only). */
         final List<String> queryCandidates=new ArrayList<>();
+        /** Requests actually made to the one allowed navigation endpoint. */
+        final List<String> navRequests=new ArrayList<>();
         final String attemptId=currentAttemptId;
         final List<Field> formFields=new ArrayList<>(); final List<Field> sentFields=new ArrayList<>();
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
@@ -429,7 +431,7 @@ public final class RouterCore {
                 stage("verify-session","الراوتر رد بعد الدخول (HTTP "+after.code+")، وبنتحقق من الجلسة …");
                 steps.add(diagnostics(after,null));
                 Result v=verdict(after);
-                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(after,15000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
+                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(after,45000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
                 else steps.add(afterAttemptDiagnostic(after,passwordValue,pass,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
@@ -533,7 +535,7 @@ public final class RouterCore {
          * sequential, priority devices > wan > dsl > wifi. Links come
          * only from pages the router returned; nothing is guessed and
          * no write endpoint is ever called. */
-        static final String[] EXPLORE_DENY={"reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin","wizard","pppoe","psk","passphrase","getpassword"};
+        static final String[] EXPLORE_DENY={"devicemanag","accountmanag","reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin","wizard","pppoe","psk","passphrase","getpassword"};
         /** Denylist match on whole path segments only (boundaries
          *  / _ - .), never substring: "del" must not block "model" or
          *  "device_model", while "del_device", "device-del" and
@@ -545,6 +547,84 @@ public final class RouterCore {
                 for(String d:EXPLORE_DENY)if(seg.equals(d))return d;
             }
             return "";
+        }
+        /* ZTE serves its menu through one navigation endpoint:
+         * getpage.lua?pid=<n>&nextPage=<Page>.lp. The bare .lp paths 404,
+         * so that single endpoint is allowed, GET and same origin, with
+         * its two navigation parameters only. Every other query-bearing
+         * path stays refused, and the resolved nextPage passes the same
+         * dangerous-path denylist, because that is where a reset or a
+         * reboot page would hide. */
+        static final String NAV_ENDPOINT="getpage.lua";
+        static final String NAV_SOURCE="i0.rs H168N httpd analysis (getpage.lua is a virtual endpoint; pid required, nextpage selects the page)";
+        static final int EXPLORE_MAX_PAGES=60;
+        static boolean isNavEndpoint(URI u){
+            String p=safePath(u).toLowerCase(Locale.ROOT);
+            int slash=p.lastIndexOf('/');
+            return (slash<0?p:p.substring(slash+1)).equals(NAV_ENDPOINT);
+        }
+        /** Empty string when the query is the navigation endpoint with only
+         *  pid and nextPage; otherwise the refusal reason. Parameter values
+         *  are shape-checked and never stored except the resolved nextPage. */
+        static String navQueryReason(URI u){
+            if(u==null)return "رابط غير صالح";
+            if(!isNavEndpoint(u))return "فيه query";
+            String q=u.getRawQuery();
+            if(q==null||q.isEmpty())return "فيه query";
+            boolean hasPid=false,hasNext=false,hasMenu=false;
+            for(String pair:q.split("&")){
+                if(pair.isEmpty())return "فيه query: معامل فاضي";
+                int eq=pair.indexOf('=');
+                String n=eq<0?pair:pair.substring(0,eq);
+                String val=eq<0?"":pair.substring(eq+1);
+                if(n.equals("pid")){
+                    if(hasPid)return "فيه query: pid مكرر";
+                    if(!val.matches("[0-9]{1,6}"))return "فيه query: pid غير صالح";
+                    hasPid=true;
+                }else if(n.equals("nextpage")||n.equals("nextPage")){
+                    // The firmware's own parameter name is lowercase nextpage
+                    // (proven by the published H168N httpd analysis: POST
+                    // /getpage.lua?pid=101&nextpage=ManagDiag_UsrCfgMgr_t.lp).
+                    // The camelCase spelling is accepted as an alias because
+                    // that is the shape this app used to generate.
+                    if(hasNext)return "فيه query: nextpage مكرر";
+                    if(!val.matches("[A-Za-z0-9_.\\-]{1,120}"))return "فيه query: nextpage غير صالح";
+                    hasNext=true;
+                }else if(n.equals("Menu3Location")){
+                    // The firmware's own navigation links carry this menu-state
+                    // hint next to pid/nextpage (seen in published H168N
+                    // exploit code: getpage.lua?pid=123&nextpage=...&Menu3Location=0).
+                    if(hasMenu)return "فيه query: Menu3Location مكرر";
+                    if(!val.matches("[0-9]{1,2}"))return "فيه query: Menu3Location غير صالح";
+                    hasMenu=true;
+                }else return "فيه query: معامل غير مسموح "+n;
+            }
+            if(!hasNext)return "فيه query: nextpage مطلوب";
+            String deny=exploreDenyToken(navNextPage(u));
+            if(!deny.isEmpty())return "مسار ممنوع في nextpage: "+deny;
+            return "";
+        }
+        static String navNextPage(URI u){
+            String q=u==null?null:u.getRawQuery();
+            if(q==null)return "";
+            for(String pair:q.split("&")){
+                int eq=pair.indexOf('=');
+                if(eq<0)continue;
+                String n=pair.substring(0,eq);
+                if(n.equals("nextpage")||n.equals("nextPage"))return pair.substring(eq+1);
+            }
+            return "";
+        }
+        static String navParamsJson(URI u){
+            String q=u==null?null:u.getRawQuery();
+            List<String> names=new ArrayList<>();
+            if(q!=null)for(String pair:q.split("&")){
+                String n=pair.split("=")[0];
+                if(!n.isEmpty()&&names.size()<8&&!names.contains(n))names.add(n);
+            }
+            StringBuilder b=new StringBuilder("[");
+            for(int i=0;i<names.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(names.get(i))).append('"');}
+            return b.append(']').toString();
         }
         static int explorePriority(String path){
             String low=path==null?"":path.toLowerCase(Locale.ROOT);
@@ -583,9 +663,112 @@ public final class RouterCore {
         String explorePostLogin(Resp root,long budgetMs)throws Exception{
             // Discovery never needs more than 256KB per page; lower the read
             // cap so a hostile/broken body cannot buffer 1MB each time.
-            int prevCap=readCap; readCap=262144; queryCandidates.clear();
+            int prevCap=readCap; readCap=262144; queryCandidates.clear(); navRequests.clear();
             try{ return explorePostLoginInner(root,budgetMs); }
             finally{ readCap=prevCap; }
+        }
+        /* Read-only evidence probes for pages the published sources name
+         * but this firmware build has not yet proven. Each probe is a GET to
+         * the one navigation endpoint (or a common_page data handler) and
+         * counts only when the response carries the documented marker; with
+         * no marker the section stays "غير متاح" and no number is invented. */
+        static final String[] DSL_FIELDS={"Downstream_current_rate","Upstream_current_rate","Downstream_max_rate",
+            "Upstream_max_rate","Downstream_noise_margin","Upstream_noise_margin","Downstream_attenuation",
+            "CurrentProfile","Showtime_start","Fec_errors","DownCrc_errors","UpCrc_errors","Upstream_power"};
+        static final String[] LAN_PORT_FIELDS={"Status","LinkSpeed","BytesSent","BytesReceived"};
+        static final String PROBE_SOURCE="published candidate (source cited in docs/page-inventory.md)";
+
+        static String xmlField(String body,String name){
+            if(body==null)return "";
+            Matcher m=Pattern.compile("(?is)<"+Pattern.quote(name)+">([^<]{0,120})</"+Pattern.quote(name)+">").matcher(body);
+            return m.find()?m.group(1).trim():"";
+        }
+        static String fieldsJson(String body,String[] names){
+            StringBuilder b=new StringBuilder("{");
+            boolean first=true;
+            for(String n:names){
+                String v=xmlField(body,n);
+                if(v.isEmpty())continue;
+                if(!first)b.append(',');
+                first=false;
+                b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v)).append('"');
+            }
+            return b.append('}').toString();
+        }
+        /** Page-then-data chain: the published protocol requires opening the
+         *  page first (it sets session state) and sending it as the Referer
+         *  for the data handler. */
+        String chainProbe(Resp root,String pageUrl,String dataPath,String marker,String[] fields,long start,long budgetMs){
+            if((System.nanoTime()-start)/1000000L>=budgetMs)
+                return "{\"attempted\":false,\"reason\":\"وقفنا عند حد الميزانية\",\"source\":\""+jsonEsc(PROBE_SOURCE)+"\"}";
+            URI page=null; Resp pr=null; Resp dr=null; String pageErr="";
+            try{
+                page=resolveAgainst(root.uri,pageUrl);
+                long t0=System.nanoTime();
+                pr=raw("GET",page,null,root.uri,false);
+                recordRouterActivity("GET",page,pr.code,(System.nanoTime()-t0)/1000000L,pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length);
+                navRequests.add("{\"path\":\""+jsonEsc(safePath(page))+"\",\"params\":"+navParamsJson(page)
+                    +",\"nextPage\":\""+jsonEsc(navNextPage(page))+"\",\"status\":"+pr.code
+                    +",\"bytes\":"+(pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length)
+                    +",\"origin\":\"published-candidate\"}");
+            }catch(Exception e){pageErr=e.getClass().getSimpleName();}
+            String body=""; int status=0;
+            if(pageErr.isEmpty()&&(System.nanoTime()-start)/1000000L<budgetMs){
+                try{
+                    URI data=resolveAgainst(page==null?root.uri:page,dataPath);
+                    long t0=System.nanoTime();
+                    dr=raw("GET",data,null,page,false);
+                    recordRouterActivity("GET",data,dr.code,(System.nanoTime()-t0)/1000000L,dr.body==null?0:dr.body.getBytes(StandardCharsets.UTF_8).length);
+                    status=dr.code; body=dr.body==null?"":dr.body;
+                }catch(Exception e){pageErr=e.getClass().getSimpleName();}
+            }
+            boolean found=body.contains("<"+marker+">");
+            StringBuilder b=new StringBuilder("{");
+            b.append("\"attempted\":").append(pageErr.isEmpty()).append(",\"page\":\"").append(jsonEsc(safePath(page)))
+             .append("\",\"pageStatus\":").append(pr==null?0:pr.code)
+             .append(",\"dataPath\":\"").append(jsonEsc(dataPath))
+             .append("\",\"dataStatus\":").append(status)
+             .append(",\"marker\":\"").append(jsonEsc(marker)).append("\",\"found\":").append(found)
+             .append(",\"source\":\"").append(jsonEsc(PROBE_SOURCE)).append('"');
+            if(!pageErr.isEmpty())b.append(",\"error\":\"").append(jsonEsc(pageErr)).append('"');
+            if(found)b.append(",\"fields\":").append(fieldsJson(body,fields));
+            return b.append('}').toString();
+        }
+        /** A named page from a published source: fetched through the same
+         *  navigation contract, kept only if the documented marker appears. */
+        String namedPageProbe(Resp root,String nextPage,String marker,long start,long budgetMs){
+            String url="/"+NAV_ENDPOINT+"?pid=1005&nextpage="+nextPage;
+            if((System.nanoTime()-start)/1000000L>=budgetMs)
+                return "{\"nextPage\":\""+jsonEsc(nextPage)+"\",\"attempted\":false,\"reason\":\"وقفنا عند حد الميزانية\",\"origin\":\"published-candidate\",\"source\":\""+jsonEsc(PROBE_SOURCE)+"\"}";
+            URI u; Resp r=null; String err="";
+            try{
+                u=resolveAgainst(root.uri,url);
+                String why=navQueryReason(u);
+                if(!why.isEmpty())return "{\"nextPage\":\""+jsonEsc(nextPage)+"\",\"attempted\":false,\"reason\":\""+jsonEsc(why)+"\",\"origin\":\"published-candidate\"}";
+                long t0=System.nanoTime();
+                r=raw("GET",u,null,root.uri,false);
+                recordRouterActivity("GET",u,r.code,(System.nanoTime()-t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
+                navRequests.add("{\"path\":\""+jsonEsc(safePath(u))+"\",\"params\":["+navParamsJson(u).substring(1)
+                    +",\"nextPage\":\""+jsonEsc(nextPage)+"\",\"status\":"+r.code
+                    +",\"bytes\":"+(r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length)
+                    +",\"origin\":\"published-candidate\"}");
+            }catch(Exception e){err=e.getClass().getSimpleName();}
+            String body=r==null||r.body==null?"":r.body;
+            boolean found=body.contains("<"+marker+">");
+            StringBuilder b=new StringBuilder("{");
+            b.append("\"nextPage\":\"").append(jsonEsc(nextPage)).append("\",\"attempted\":").append(err.isEmpty())
+             .append(",\"status\":").append(r==null?0:r.code).append(",\"marker\":\"").append(jsonEsc(marker))
+             .append("\",\"found\":").append(found).append(",\"origin\":\"published-candidate\",\"source\":\"").append(jsonEsc(PROBE_SOURCE)).append('"');
+            if(!err.isEmpty())b.append(",\"error\":\"").append(jsonEsc(err)).append('"');
+            return b.append('}').toString();
+        }
+        String probesJson(Resp root,long start,long budgetMs){
+            return "{\"dsl\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid=1002&nextpage=Internet_AdminInternetStatus_DSL_t.lp",
+                    "common_page/internet_dsl_interface_lua.lua","OBJ_DSLINTERFACE_ID",DSL_FIELDS,start,budgetMs)
+                +",\"lanPorts\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid=123&nextpage=Localnet_LocalnetStatusAd_t.lp",
+                    "common_page/lanStatus_lua.lua","OBJ_ETH_ID",LAN_PORT_FIELDS,start,budgetMs)
+                +",\"named\":["+namedPageProbe(root,"Basic_clients_lua.lua","OBJ_CLIENTS_ID",start,budgetMs)
+                +","+namedPageProbe(root,"Internet_WANInfo_lua.lua","OBJ_TOTALSPEED_ID",start,budgetMs)+"]}";
         }
         String explorePostLoginInner(Resp root,long budgetMs)throws Exception{
             long start=System.nanoTime();
@@ -614,7 +797,7 @@ public final class RouterCore {
                 URI uri=(URI)item[0]; int depth=(Integer)item[1]; URI referer=(URI)item[2];
                 String path=safePath(uri);
                 if(item[3]==null){
-                    if(fetched>=20){skipped.add(skipJson(path,"سقف 20 صفحة"));continue;}
+                    if(fetched>=EXPLORE_MAX_PAGES){skipped.add(skipJson(path,"سقف "+EXPLORE_MAX_PAGES+" صفحة"));continue;}
                     if((System.nanoTime()-start)/1000000L>=budgetMs){
                         budgetStop=true; skipped.add(skipJson(path,"وقفنا عند حد الميزانية"));
                         queue.add(0,item); break;
@@ -623,6 +806,9 @@ public final class RouterCore {
                     try{r=raw("GET",uri,null,referer,false);}
                     catch(Exception e){recordRouterActivity("GET",uri,0,(System.nanoTime()-t0)/1000000L,0);skipped.add(skipJson(path,"فشل الجلب: "+e.getClass().getSimpleName()));continue;}
                     recordRouterActivity("GET",uri,r.code,(System.nanoTime()-t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
+                    if(isNavEndpoint(uri))navRequests.add("{\"path\":\""+jsonEsc(path)+"\",\"params\":"+navParamsJson(uri)
+                        +",\"nextPage\":\""+jsonEsc(navNextPage(uri))+"\",\"status\":"+r.code
+                        +",\"bytes\":"+(r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length)+"}");
                     if(r.code>=300&&r.code<400){skipped.add(skipJson(path,"تحويل HTTP "+r.code+" لا يُتابع في الاستكشاف"));continue;}
                     item[3]=r;
                 }
@@ -652,11 +838,15 @@ public final class RouterCore {
             else if(secStatus.equals("fixed"))steps.add("الفيرموير: "+firmware+" — مصلَّح من CVE-2021-21735 حسب المصدر.");
             else if(secStatus.equals("gap"))steps.add("الفيرموير: "+firmware+" — فجوة دليل في CVE-2021-21735: المصدر يثبت التأثر لحد EG1T4 والإصلاح في EG1T10، فمش هنقول مأمّن ولا متأثر.");
             else steps.add("حالة CVE-2021-21735 غير مثبتة لأن build الفيرموير الكامل غير متاح أو غير مطابق للنمط.");
+            String probes=probesJson(root,start,budgetMs);
             StringBuilder b=new StringBuilder();
-            b.append("{\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
+            b.append("{\"probes\":").append(probes)
+             .append(",\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
              .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"security\":").append(securityJson(firmware)).append(",\"pagesFetched\":").append(pages.size())
              .append(",\"budgetMs\":").append(budgetMs).append(",\"budgetStop\":").append(budgetStop)
              .append(",\"queryCandidates\":").append(queryCandidatesJson())
+             .append(",\"navAllowed\":{\"endpoint\":\"").append(NAV_ENDPOINT).append("\",\"params\":[\"pid\",\"nextpage\"],\"alias\":[\"nextPage\"],\"source\":\"").append(NAV_SOURCE).append("\"}")
+             .append(",\"navRequests\":[").append(String.join(",",navRequests)).append(']')
              .append(",\"queue\":[");
             for(int i=0;i<queuePaths.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(queuePaths.get(i))).append('"');}
             b.append("],\"checkedPaths\":[");
@@ -708,18 +898,22 @@ public final class RouterCore {
             if(raw.isEmpty()||raw.startsWith("#")||raw.toLowerCase(Locale.ROOT).startsWith("javascript:")
                 ||raw.toLowerCase(Locale.ROOT).startsWith("mailto:")){
                 skipped.add(skipJson(raw.isEmpty()?fromPath:raw,"رابط غير قابل للجلب"));return;}
-            if(raw.contains("?")){
-                // Recorded as evidence only (parameter NAMES, never values) and
-                // never fetched: on ZTE firmware a query can perform an action.
-                URI q; try{q=resolveAgainst(from,raw);}catch(Exception e){q=null;}
-                String cand=queryShape(q,raw);
-                if(!cand.isEmpty()&&!queryCandidates.contains(cand))queryCandidates.add(cand);
-                skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));return;}
             URI next; try{next=resolveAgainst(from,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));return;}
-            if(next.getRawQuery()!=null){
-                String cand=queryShape(next,raw);
-                if(!cand.isEmpty()&&!queryCandidates.contains(cand))queryCandidates.add(cand);
-                skipped.add(skipJson(safePath(next),"فيه query"));return;}
+            if(raw.contains("?")||next.getRawQuery()!=null){
+                // One navigation endpoint is allowed (getpage.lua with pid and
+                // nextPage only); every other query-bearing path is recorded
+                // as evidence (parameter NAMES only) and never fetched.
+                String why=navQueryReason(next);
+                if(!why.isEmpty()){
+                    String cand=queryShape(next,raw);
+                    if(!cand.isEmpty()&&!queryCandidates.contains(cand))queryCandidates.add(cand);
+                    skipped.add(skipJson(safePath(next),why));return;}
+                if(!sameOrigin(base,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));return;}
+                String navKey=safePath(next)+"?"+next.getRawQuery();
+                if(seen.contains(navKey))return;
+                seen.add(navKey);
+                queue.add(new Object[]{next,depth,from,null,kind});
+                return;}
             // Same origin as the login/post-login root (base may have
             // been upgraded to https); never follow off-router.
             if(!sameOrigin(base,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));return;}
@@ -750,9 +944,8 @@ public final class RouterCore {
             String low=raw.toLowerCase(Locale.ROOT);
             if(raw.isEmpty()||raw.startsWith("#")||low.startsWith("javascript:")||low.startsWith("mailto:"))
                 return "رابط غير قابل للجلب";
-            if(raw.contains("?"))return "فيه query";
             URI next; try{next=resolveAgainst(from,raw);}catch(Exception e){return "رابط غير صالح";}
-            if(next.getRawQuery()!=null)return "فيه query";
+            if(raw.contains("?")||next.getRawQuery()!=null)return navQueryReason(next);
             if(!sameOrigin(base,next))return "خارج الأصل";
             String deny=exploreDenyToken(safePath(next));
             return deny.isEmpty()?"":"مسار ممنوع: "+deny;
