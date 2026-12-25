@@ -1,19 +1,22 @@
 <!DOCTYPE html>
-<!-- Sanitised reconstruction of the ZTE ZXHN H168N V3.5 login page from
-     the text Ahmed sent in chat (2026-12-25) — إعادة تركيب من نص الشات،
-     لا التقاط خام (not a raw capture/HAR). No credentials, tokens or cookies.
-     The page is reached after an http://192.168.1.1/ -> https://192.168.1.1:443/
-     redirect on the same host. Script bodies live in the companion
-     zte-zxhn-h168n-v3.5-login-scripts.js fixture. -->
+<!-- Sanitised capture evidence from Ahmed's real router (2026-12-25),
+     ZXHN H168N V3.5 — التقاط حقيقي من راوتر أحمد، منقّى: لا كلمة مرور،
+     لا توكن، لا كوكيز. Supersedes the earlier chat reconstruction
+     (إعادة التركيب القديمة ملغاة كمصدر). Page reached after
+     http://192.168.1.1/ -> https://192.168.1.1:443/ on the same host.
+     7 inline scripts (107339 bytes) + 3 external jquery scripts;
+     script excerpts live in zte-zxhn-h168n-v3.5-login-scripts.js. -->
 <html>
 <head>
 <title>ZXHN H168N V3.5</title>
 <script src="jquery/jquery-1.7.2.min.js"></script>
 <script src="jquery/jquery.validate.min.js"></script>
+<script src="jquery/jquery.json-2.3.min.js"></script>
 </head>
 <body>
 <form method="post" action="">
 <input type="hidden" name="IF_LogOff" value="0">
+<input type="radio" name="_LuQUID_AccessDeviceRadio">
 <input name="Frm_Username">
 <input type="password" name="Frm_Password">
 <input type="password" name="FakePasPassword">

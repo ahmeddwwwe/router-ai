@@ -1,6 +1,6 @@
-// Sanitised script excerpts reconstructed from the chat text Ahmed sent
-// about his ZTE ZXHN H168N V3.5 login page (2026-12-25) — إعادة تركيب من
-// نص الشات، لا التقاط خام (not a raw capture; no secrets). Only the js-sha256 library markers are
+// Sanitised script excerpts from the real capture of Ahmed's ZTE ZXHN
+// H168N V3.5 login page (2026-12-25) — التقاط حقيقي من راوتر أحمد، منقّى
+// (supersedes the earlier chat reconstruction; no secrets). Only the js-sha256 library markers are
 // kept, not the whole library: its hex alphabet is lowercase, which is how
 // the hash case is proven.
 var n='0123456789abcdef';var JS_SHA256_NO_COMMON_JS=1;l.sha224=d(!0);
