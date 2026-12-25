@@ -461,14 +461,21 @@ public final class RouterCore {
                 else steps.add(afterAttemptDiagnostic(after,passwordValue,pass,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
-                if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
+                if(postSubmitted){
+                    steps.add("انقطاع بعد الإرسال: "+failureText(e)+".");
+                    return done("connection-cut","بعتنا الدخول للراوتر وما جاش أي رد في المهلة، فالاتصال انقطع قبل ما نعرف النتيجة. ممكن يكون استلم المحاولة، فمش هنقول نجحت ولا فشلت. استنى "+ (COOLDOWN_MS/1000) +" ثانية على الأقل قبل أي محاولة تانية، وجرّب من المتصفح الأول.");
+                }
                 if(pageFetched) return done("unknown-form","الراوتر رد، لكن قراءة صفحته وسكريبتاته خدت وقت أطول من الميزانية، فما بعتنا أي بيانات. الخطوة الجاية: قرّب من الراوتر وجرّب تاني وهو مش مشغول.");
                 return done("unreachable","ما وصلناش للراوتر: ما ردش في الوقت المحدد. الخطوة الجاية: تأكد إنك على واي فاي البيت وقريب منه، واقفل بيانات الهاتف وVPN مؤقتًا، وبعدين جرّب تاني.");
             } catch(SecurityException e){
                 if(postSubmitted) return done("unknown-session","الراوتر استلم إرسال الدخول ثم طلب تحويلًا لعنوان خارجي، فما تابعناش التحويل والنتيجة مجهولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
                 return done("rejected","ما كملناش المحاولة: الراوتر طلب تحويلنا لعنوان مختلف عن عنوانه نفسه، فوقفنا قبل ما نبعت أي بيانات دخول لجهة تانية. الخطوة الجاية: تأكد من المتصفح إن العنوان ده راوترك فعلًا، ولو أيوه ابعت التشخيص الآمن للمراجعة.");
             } catch(Exception e){
-                if(postSubmitted) return done("unknown-session","حصل خطأ بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة.");
+                if(postSubmitted){
+                    String why=failureText(e);
+                    steps.add("انقطاع بعد الإرسال: "+why+".");
+                    return done("connection-cut","الاتصال بالراوتر انقطع بعد ما بعتنا الدخول وقبل أي رد ("+why+"). ممكن يكون استلم المحاولة، فمش هنقول نجحت ولا فشلت. استنى "+ (COOLDOWN_MS/1000) +" ثانية على الأقل قبل أي محاولة تانية، وجرّب من المتصفح الأول.");
+                }
                 steps.add("حصل خطأ أثناء المحاولة ("+e.getClass().getSimpleName()+").");
                 return done("error","ما غيّرنا أي إعداد. تأكد من واي فاي البيت وعنوان الراوتر، واستنى دقيقة قبل محاولة جديدة.");
             }
@@ -506,7 +513,8 @@ public final class RouterCore {
                 .matcher(stripScriptStyle(after.body)).find();
             String err=explicitLoginError(after.body);
             Result r;
-            if(after.code==401||after.code==403) r=done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
+            if(after.code==0) r=done("connection-cut","الراوتر ما رجّعش أي رد على إرسال الدخول (HTTP 0). ممكن يكون استلم المحاولة، فمش هنقول نجحت ولا فشلت. استنى "+ (COOLDOWN_MS/1000) +" ثانية على الأقل قبل أي محاولة تانية، وجرّب من المتصفح الأول.");
+            else if(after.code==401||after.code==403) r=done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             else if(after.code<200||after.code>=400) r=done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
             else if(!err.isEmpty()) r=done("login-failed","ظهرت علامة خطأ صريحة من الراوتر ("+err+")، فالدخول ما نجحش. استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي.");
             else if(loginAgain) r=done("unknown-session","لسه نموذج الدخول ظاهر من غير علامة خطأ صريحة، فالنتيجة غير مؤكدة: بعض فيرموير ZTE بيرجع إطار الدخول على / حتى بعد نجاح الجلسة. ما تكررش بسرعة؛ جرّب المتصفح أو ابعت التشخيص الآمن.");
@@ -730,52 +738,166 @@ public final class RouterCore {
             Matcher m=Pattern.compile("(?is)<"+Pattern.quote(name)+">([^<]{0,120})</"+Pattern.quote(name)+">").matcher(body);
             return m.find()?m.group(1).trim():"";
         }
-        /** Field values are read from the firmware's own OBJ block: every
-         *  child element name/value inside <marker>...</marker>, and if the
-         *  block carries attributes instead, those. Nothing is looked up by
-         *  a guessed name list, so a differently-named firmware still yields
-         *  its real fields; secret-shaped names are dropped. */
-        static String fieldsJson(String body,String marker){
-            StringBuilder b=new StringBuilder("{");
-            if(body==null||marker==null||marker.isEmpty())return b.append('}').toString();
-            String block="";
-            Matcher open=Pattern.compile("(?is)<"+Pattern.quote(marker)+"(?:\\s[^>]*)?>(.*?)</"+Pattern.quote(marker)+">").matcher(body);
-            if(open.find())block=open.group(1);
-            List<String> seen=new ArrayList<>();
-            boolean first=true;
-            if(!block.isEmpty()){
-                Matcher m=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})>([^<]{0,120})</\\1>").matcher(block);
-                while(m.find()&&seen.size()<40){
-                    String n=m.group(1), v=m.group(2).trim();
-                    if(v.isEmpty()||seen.contains(n))continue;
-                    if(n.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk).*"))continue;
-                    seen.add(n);
-                    if(!first)b.append(',');
-                    first=false;
-                    b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v.length()>60?v.substring(0,60):v)).append('"');
+        /** Decode the few entities a firmware XML body actually uses. */
+        static String xmlEntities(String v){
+            if(v==null)return "";
+            String s=v.replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"")
+                .replace("&#39;","'").replace("&apos;","'").replace("&nbsp;"," ");
+            return s.replace("&amp;","&");
+        }
+        static boolean secretFieldName(String n){
+            return n!=null&&n.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk|wpa_?key|credential).*");
+        }
+        static boolean structuralAttr(String n){
+            if(n==null)return true;
+            String l=n.toLowerCase();
+            return l.equals("name")||l.equals("value")||l.equals("class")||l.equals("id")||l.equals("style")
+                ||l.equals("type")||l.equals("width")||l.equals("height")||l.equals("align")||l.equals("colspan")
+                ||l.equals("rowspan")||l.equals("href")||l.equals("src")||l.equals("title")||l.equals("lang")
+                ||l.equals("dir")||l.equals("alt")||l.equals("rel")||l.equals("target")||l.equals("method")
+                ||l.equals("action")||l.equals("border")||l.equals("cellpadding")||l.equals("cellspacing")
+                ||l.equals("instance")||l.equals("idx")||l.equals("index");
+        }
+        /** Inner text of the firmware's block. Attributes on the marker tag are
+         *  allowed, and so is a self-closing empty block: a build that writes
+         *  <OBJ_X id="1"> or <OBJ_X/> still has the block. */
+        static String objBlock(String body,String marker){
+            if(body==null||marker==null||marker.isEmpty())return "";
+            Matcher m=Pattern.compile("(?is)<"+Pattern.quote(marker)+"(?:\\s[^>]*)?>(.*?)</"+Pattern.quote(marker)+"\\s*>").matcher(body);
+            return m.find()?m.group(1):"";
+        }
+        static boolean hasBlock(String body,String marker){
+            if(body==null||marker==null||marker.isEmpty())return false;
+            return Pattern.compile("(?is)<"+Pattern.quote(marker)+"(?:\\s[^>]*)?/?>").matcher(body).find();
+        }
+        static String markerAttrs(String body,String marker){
+            if(body==null||marker==null||marker.isEmpty())return "";
+            Matcher m=Pattern.compile("(?is)<"+Pattern.quote(marker)+"((?:\\s+[A-Za-z_][A-Za-z0-9_.\\-]*\\s*=\\s*\"[^\"]{0,200}\")*)\\s*/?>").matcher(body);
+            return m.find()?m.group(1):"";
+        }
+        static List<String[]> attrsOf(String a){
+            List<String[]> out=new ArrayList<>();
+            if(a==null)return out;
+            Matcher m=Pattern.compile("([A-Za-z_][A-Za-z0-9_.\\-]*)\\s*=\\s*\"([^\"]{0,200})\"").matcher(a);
+            while(m.find())out.add(new String[]{m.group(1),xmlEntities(m.group(2)).trim()});
+            return out;
+        }
+        static void addPair(List<String[]> out,String n,String v){
+            if(out.size()>=40||n==null||v==null)return;
+            String name=n.trim(),val=v.trim();
+            if(name.isEmpty()||val.isEmpty()||name.equalsIgnoreCase(val))return;
+            if(secretFieldName(name))return;
+            for(int i=0;i<out.size();i++)if(out.get(i)[0].equalsIgnoreCase(name))return;
+            out.add(new String[]{name,val.length()>60?val.substring(0,60):val});
+        }
+        /** A child element carrying name/value, or a single meaningful
+         *  attribute, is a field; anything else is markup. */
+        static void childAttrPairs(List<String[]> out,String attrText){
+            List<String[]> at=attrsOf(attrText);
+            String n=null,v=null,only=null,onlyV=null; int meaningful=0;
+            for(int i=0;i<at.size();i++){
+                String k=at.get(i)[0],val=at.get(i)[1];
+                if(k.equalsIgnoreCase("name"))n=val;
+                else if(k.equalsIgnoreCase("value"))v=val;
+                else if(!structuralAttr(k)){meaningful++;only=k;onlyV=val;}
+            }
+            if(n!=null&&v!=null){addPair(out,n,v);return;}
+            if(meaningful==1)addPair(out,only,onlyV);
+        }
+        static void markerAttrPairs(List<String[]> out,String attrText){
+            List<String[]> at=attrsOf(attrText);
+            for(int i=0;i<at.size();i++){
+                String k=at.get(i)[0];
+                if(!structuralAttr(k))addPair(out,k,at.get(i)[1]);
+            }
+        }
+        /** Ordered name/value pairs from the firmware's own block: child
+         *  element text first, then attribute pairs. Nothing is looked up by a
+         *  guessed name list, so a differently-named firmware still yields its
+         *  real fields; secret-shaped names never leave the device. */
+        /** ZTE writes some blocks as <Instance> records whose children are
+         *  alternating <ParaName>field</ParaName><ParaValue>value</ParaValue>
+         *  (Ebenhoeh80/zte-h186 docs/REFERENCE_SPEC.md 3.9; unfokus/zte_vdsl_exporter
+         *  parse_instance). Read those as real fields instead of two literals. */
+        static void instancePairs(List<String[]> out,String block){
+            Matcher ins=Pattern.compile("(?is)<Instance(?:\\s[^>]*)?>(.*?)</Instance\\s*>").matcher(block);
+            while(ins.find()){
+                Matcher p=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})(?:\\s[^>]*)?>([^<]{0,160})</\\1\\s*>").matcher(ins.group(1));
+                List<String[]> seq=new ArrayList<>();
+                while(p.find())seq.add(new String[]{p.group(1),xmlEntities(p.group(2)).trim()});
+                if(seq.size()<2||seq.size()%2!=0)continue;
+                String a=seq.get(0)[0], b=seq.get(1)[0];
+                if(a.equals(b))continue;
+                boolean alternates=true;
+                for(int i=0;i<seq.size();i++){
+                    String want=(i%2==0)?a:b;
+                    if(!seq.get(i)[0].equals(want)){alternates=false;break;}
+                }
+                if(!alternates)continue;
+                for(int i=0;i+1<seq.size();i+=2){
+                    String name=seq.get(i)[1], value=seq.get(i+1)[1];
+                    if(!name.matches("[A-Za-z_][A-Za-z0-9_.\\-]{0,40}"))continue;
+                    addPair(out,name,value);
                 }
             }
-            if(seen.isEmpty()){
-                Matcher tag=Pattern.compile("(?is)<"+Pattern.quote(marker)+"((?:\\s+[A-Za-z_][A-Za-z0-9_.\\-]*=\"[^\"]{0,120}\")+)\\s*/?>").matcher(body);
-                if(tag.find()){
-                    Matcher a=Pattern.compile("([A-Za-z_][A-Za-z0-9_.\\-]*)=\"([^\"]{0,120})\"").matcher(tag.group(1));
-                    while(a.find()&&seen.size()<40){
-                        String n=a.group(1), v=a.group(2).trim();
-                        if(v.isEmpty()||seen.contains(n))continue;
-                        if(n.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk).*"))continue;
-                        seen.add(n);
-                        if(!first)b.append(',');
-                        first=false;
-                        b.append('"').append(jsonEsc(n)).append("\":\"").append(jsonEsc(v.length()>60?v.substring(0,60):v)).append('"');
-                    }
+        }
+        static List<String[]> fieldPairs(String body,String marker){
+            List<String[]> out=new ArrayList<>();
+            String block=objBlock(body,marker);
+            if(!block.isEmpty()){
+                instancePairs(out,block);
+                Matcher m=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})(?:\\s[^>]*)?>([^<]{1,160})</\\1\\s*>").matcher(block);
+                while(m.find()){
+                    String tag=m.group(1);
+                    if(tag.equalsIgnoreCase("ParaName")||tag.equalsIgnoreCase("ParaValue")||tag.equalsIgnoreCase("Instance"))continue;
+                    addPair(out,tag,xmlEntities(m.group(2)).trim());
                 }
+                if(out.isEmpty()){
+                    Matcher t=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})((?:\\s+[A-Za-z_][A-Za-z0-9_.\\-]*\\s*=\\s*\"[^\"]{0,200}\")*)\\s*/?>").matcher(block);
+                    while(t.find()&&out.size()<40)childAttrPairs(out,t.group(2));
+                }
+            }
+            if(out.isEmpty())markerAttrPairs(out,markerAttrs(body,marker));
+            return out;
+        }
+        static String fieldsJson(String body,String marker){
+            List<String[]> pairs=fieldPairs(body,marker);
+            StringBuilder b=new StringBuilder("{");
+            for(int i=0;i<pairs.size();i++){
+                if(i>0)b.append(',');
+                b.append('"').append(jsonEsc(pairs.get(i)[0])).append("\":\"").append(jsonEsc(pairs.get(i)[1])).append('"');
             }
             return b.append('}').toString();
         }
         static int countFields(String body,String marker){
-            String f=fieldsJson(body,marker);
-            int n=0; for(int i=0;i<f.length();i++)if(f.charAt(i)==':')n++;
-            return n;
+            return fieldPairs(body,marker).size();
+        }
+        /** Shape of the block, for a firmware whose names differ: which tag
+         *  names the block actually contains, so a mismatch is diagnosable
+         *  from the report instead of guessed at. */
+        static String blockShape(String body,String marker){
+            String block=objBlock(body,marker);
+            List<String> names=new ArrayList<>();
+            if(!block.isEmpty()){
+                Matcher m=Pattern.compile("(?is)<([A-Za-z_][A-Za-z0-9_.\\-]{0,40})").matcher(block);
+                while(m.find()&&names.size()<12){String n=m.group(1);if(!names.contains(n))names.add(n);}
+            }
+            StringBuilder b=new StringBuilder(hasBlock(body,marker)?"block":"no-block");
+            b.append(" tags=");
+            for(int i=0;i<names.size();i++){if(i>0)b.append(',');b.append(names.get(i));}
+            return b.toString();
+        }
+        /** Other OBJ blocks in the same body: the fastest way to see that the
+         *  page answered with a differently named block than we asked for. */
+        static String nearbyBlocksJson(String body){
+            List<String> out=new ArrayList<>();
+            if(body!=null){
+                Matcher m=Pattern.compile("<(OBJ_[A-Za-z0-9_]{1,40})").matcher(body);
+                while(m.find()&&out.size()<6)if(!out.contains(m.group(1)))out.add(m.group(1));
+            }
+            StringBuilder b=new StringBuilder("[");
+            for(int i=0;i<out.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(out.get(i))).append('"');}
+            return b.append(']').toString();
         }
         /** Bounded, redacted look at the data body so a firmware whose block
          *  shape we did not anticipate still shows what it returned. */
@@ -816,7 +938,7 @@ public final class RouterCore {
                     status=dr.code; body=dr.body==null?"":dr.body;
                 }catch(Exception e){pageErr=e.getClass().getSimpleName();}
             }
-            boolean found=body.contains("<"+marker+">");
+            boolean found=hasBlock(body,marker);
             StringBuilder b=new StringBuilder("{");
             b.append("\"attempted\":").append(pageErr.isEmpty()).append(",\"page\":\"").append(jsonEsc(safePath(page)))
              .append("\",\"pageStatus\":").append(pr==null?0:pr.code)
@@ -827,7 +949,11 @@ public final class RouterCore {
             if(!pageErr.isEmpty())b.append(",\"error\":\"").append(jsonEsc(pageErr)).append('"');
             if(found)b.append(",\"fields\":").append(fieldsJson(body,marker))
                 .append(",\"fieldCount\":").append(countFields(body,marker));
-            if(!body.isEmpty())b.append(",\"preview\":\"").append(jsonEsc(bodyPreview(body))).append('"');
+            if(!body.isEmpty()){
+                b.append(",\"shape\":\"").append(jsonEsc(blockShape(body,marker))).append('"');
+                if(!found)b.append(",\"nearbyBlocks\":").append(nearbyBlocksJson(body));
+                b.append(",\"preview\":\"").append(jsonEsc(bodyPreview(body))).append('"');
+            }
             return b.append('}').toString();
         }
         String probesJson(Resp root,long start,long budgetMs){

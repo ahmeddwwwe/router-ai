@@ -819,6 +819,9 @@ function buildDiagnosticReport(attempt, meta) {
           marker: clean(o.marker || "", 40), source: clean(o.source || "", 200),
           fields: cleanFields2(o.fields),
           fieldCount: Number.isInteger(o.fieldCount) ? o.fieldCount : 0,
+          shape: clean(String(o.shape || ""), 240),
+          nearbyBlocks: (Array.isArray(o.nearbyBlocks) ? o.nearbyBlocks : []).slice(0, 6)
+            .map((x) => clean(String(x || ""), 40)),
           preview: clean(String(o.preview || ""), 420) }; };
       return { dsl: chain(pr.dsl), lanPorts: chain(pr.lanPorts) }; })(),
     navAllowed: (() => { const n = (pl.navAllowed) || {};
@@ -1936,6 +1939,7 @@ if (typeof document !== "undefined") {
         "error": "حصل خطأ أثناء المحاولة",
         "unknown-form": "صفحة الدخول مش مطابقة للصيغة المثبتة",
         "unknown-session": "النتيجة غير مؤكدة",
+        "connection-cut": "الاتصال انقطع قبل أي رد",
         "cooldown": "استنى قبل محاولة جديدة",
         "busy": "في محاولة شغالة"
       };

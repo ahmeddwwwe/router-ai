@@ -548,8 +548,9 @@ public class MockRouterTest {
           return resp(404,""); };
         RouterCore.resetGuardForTest();
         RouterCore.Result rTP=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tPost);
-        check("T4 timeout after POST is unknown-session",
-            rTP.verdict.equals("unknown-session")&&rTP.detail.contains("مجهولة"));
+        check("T4 timeout after POST is a cut connection, result still unknown",
+            rTP.verdict.equals("connection-cut")&&rTP.detail.contains("انقطع")
+            &&rTP.detail.contains("مش هنقول نجحت"));
         RouterCore.Transport tNone=(m,u,bb,ref,x,jar,sess2)->{ throw new SocketTimeoutException("connect timed out"); };
         RouterCore.resetGuardForTest();
         check("T5 timeout before page is unreachable",
@@ -1095,6 +1096,88 @@ public class MockRouterTest {
         check("RETRY reuses the pid the firmware served",
             pidReq.contains("/getpage.lua?pid=1002&nextpage=ManagDiag_arpTable_t.lp")
             &&pidJson.contains("\"origin\":\"menu-retry\""));
+        // 12) The OBJ reader survives shapes the first firmware did not use:
+        //     attributes on the marker tag, entities, a value that contains a
+        //     colon, child name/value attribute pairs, and a body that answers
+        //     with a differently named block.
+        String xTag="<ajax_response><OBJ_DSLINTERFACE_ID id=\"7\"><SNR_Margin>6.4</SNR_Margin></OBJ_DSLINTERFACE_ID></ajax_response>";
+        check("FIELDS reads a block whose marker tag carries attributes",
+            RouterCore.Session.hasBlock(xTag,"OBJ_DSLINTERFACE_ID")
+            &&RouterCore.Session.fieldsJson(xTag,"OBJ_DSLINTERFACE_ID").contains("\"SNR_Margin\":\"6.4\""));
+        String xEmpty="<OBJ_ETH_ID/>";
+        check("FIELDS counts an empty self-closing block as present",
+            RouterCore.Session.hasBlock(xEmpty,"OBJ_ETH_ID")
+            &&RouterCore.Session.countFields(xEmpty,"OBJ_ETH_ID")==0);
+        String xColon="<OBJ_X><Showtime_start>12:34:56</Showtime_start><Mode>DSL</Mode></OBJ_X>";
+        check("FIELDS count is exact when a value contains a colon",
+            RouterCore.Session.countFields(xColon,"OBJ_X")==2);
+        String xEnt="<OBJ_X><Vendor>Huawei &amp; ZTE</Vendor></OBJ_X>";
+        check("FIELDS decodes entities",RouterCore.Session.fieldsJson(xEnt,"OBJ_X").contains("Huawei & ZTE"));
+        String xNv="<OBJ_X><Field name=\"WANMode\" value=\"DSL\"/><Field name=\"WANStatus\" value=\"Up\"/></OBJ_X>";
+        String nvJson=RouterCore.Session.fieldsJson(xNv,"OBJ_X");
+        check("FIELDS reads child name/value attribute pairs",
+            nvJson.contains("\"WANMode\":\"DSL\"")&&nvJson.contains("\"WANStatus\":\"Up\""));
+        String xWrong="<ajax_response><OBJ_LANHOST_ID><HostName>phone</HostName></OBJ_LANHOST_ID></ajax_response>";
+        check("SHAPE names the tags the block really has",
+            RouterCore.Session.blockShape(xTag,"OBJ_DSLINTERFACE_ID").contains("SNR_Margin"));
+        check("SHAPE lists the blocks a mismatched body really carries",
+            RouterCore.Session.nearbyBlocksJson(xWrong).contains("OBJ_LANHOST_ID")
+            &&!RouterCore.Session.hasBlock(xWrong,"OBJ_ETH_ID"));
+        check("FIELDS still drops a secret-shaped attribute name",
+            !RouterCore.Session.fieldsJson("<OBJ_X><Field name=\"WpaPsk\" value=\"topsecret\"/></OBJ_X>","OBJ_X").contains("topsecret"));
+        // 13) A POST whose connection dies: the report says the connection was
+        //     cut, carries the exception type, and nothing stays locked so the
+        //     next attempt is refused by the cooldown, not by a stuck guard.
+        RouterCore.Transport tCut=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+          if(pp.equals("/go"))throw new java.net.SocketException("Connection reset by peer");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rCut=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tCut);
+        check("CUT a reset socket after the POST is reported as a cut",
+            rCut.verdict.equals("connection-cut")&&rCut.detail.contains("انقطع")
+            &&rCut.detail.contains("SocketException"));
+        check("CUT the step list carries the exception type",
+            rCut.steps.toString().contains("SocketException"));
+        check("CUT nothing stays locked after the cut",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tCut).verdict.equals("cooldown"));
+        RouterCore.Transport tZero=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+          if(pp.equals("/go"))return resp(0,"");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        check("CUT a POST that returns no status at all is a cut too",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tZero).verdict.equals("connection-cut"));
+        RouterCore.resetGuardForTest();
+        // 14) The shape a published ZTE client actually parses: <Instance>
+        //     records of alternating ParaName/ParaValue children
+        //     (Ebenhoeh80/zte-h186 docs/REFERENCE_SPEC.md 3.9;
+        //     unfokus/zte_vdsl_exporter parse_instance).
+        String xmlInst="<ajax_response_xml_root><OBJ_CLIENTS_ID><Instance>"
+            +"<ParaName>MACAddress</ParaName><ParaValue>aa:bb:cc:dd:ee:ff</ParaValue>"
+            +"<ParaName>IPAddress</ParaName><ParaValue>192.168.1.5</ParaValue>"
+            +"<ParaName>HostName</ParaName><ParaValue>redmi</ParaValue>"
+            +"</Instance></OBJ_CLIENTS_ID></ajax_response_xml_root>";
+        String instJson=RouterCore.Session.fieldsJson(xmlInst,"OBJ_CLIENTS_ID");
+        check("INSTANCE pairs ParaName/ParaValue into real fields",
+            instJson.contains("\"MACAddress\":\"aa:bb:cc:dd:ee:ff\"")
+            &&instJson.contains("\"IPAddress\":\"192.168.1.5\"")
+            &&instJson.contains("\"HostName\":\"redmi\""));
+        check("INSTANCE never leaks the ParaName/ParaValue tags as fields",
+            !instJson.contains("\"ParaName\"")&&!instJson.contains("\"ParaValue\"")
+            &&RouterCore.Session.countFields(xmlInst,"OBJ_CLIENTS_ID")==3);
+        String xmlInst2="<OBJ_X><Instance><ParaName>A</ParaName><ParaValue>1</ParaValue></Instance>"
+            +"<Instance><ParaName>B</ParaName><ParaValue>2</ParaValue></Instance></OBJ_X>";
+        check("INSTANCE reads every record in the block",
+            RouterCore.Session.countFields(xmlInst2,"OBJ_X")==2
+            &&RouterCore.Session.fieldsJson(xmlInst2,"OBJ_X").contains("\"B\":\"2\""));
+        String xmlInstBad="<OBJ_X><Instance><ParaName>A</ParaName><ParaValue>1</ParaValue><Other>x</Other></Instance></OBJ_X>";
+        String instBadJson=RouterCore.Session.fieldsJson(xmlInstBad,"OBJ_X");
+        check("INSTANCE leaves an unpaired record to the plain element reader",
+            !instBadJson.contains("\"ParaName\"")&&instBadJson.contains("\"Other\":\"x\"")
+            &&RouterCore.Session.countFields(xmlInstBad,"OBJ_X")==1);
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
