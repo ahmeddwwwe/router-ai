@@ -1,5 +1,5 @@
 "use strict";
-/* Deterministic scenario suite for راوتري الذكي logic + static UI checks.
+/* Deterministic scenario suite for راوتر الذكي logic + static UI checks.
    Seed is fixed: every run generates the exact same scenarios.
    Assertions state invariants / explicit expected tables, not re-derivations
    copied from the implementation (no mirror assertions). */
@@ -940,7 +940,7 @@ const result = {
 const outDir = path.join(root, "..", "files");
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "router-ai-test-results.json"), JSON.stringify(result, null, 2));
-let md = "# نتائج اختبارات راوتري الذكي (آلية، بذرة ثابتة 20261225)\n\n";
+let md = "# نتائج اختبارات راوتر الذكي (آلية، بذرة ثابتة 20261225)\n\n";
 md += `سيناريوهات سلوك: **${total}** — ناجح **${passed}** — فاشل **${total - passed}**\n\n`;
 md += `فحوص نصية ثابتة (includes/regex على نص الملفات، ليست سلوكًا ولا تُحسب في السيناريوهات): **${staticCat.total}** — ناجح **${staticCat.passed}** — فاشل **${staticCat.total - staticCat.passed}**\n\n`;
 md += "| الفئة | الإجمالي | الناجح | الفاشل |\n|---|---:|---:|---:|\n";
