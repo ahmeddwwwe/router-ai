@@ -1,0 +1,41 @@
+# Build output
+build/
+out/
+*.apk
+*.aab
+*.dex
+*.class
+*.flat
+
+# Signing material — never commit
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+key.properties
+local.properties
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+secrets.*
+credentials.*
+
+# Logs and captures — may contain router/session data
+*.log
+*.har
+*.pcap
+*.pcapng
+diagnostics*.txt
+evidence*.txt
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Node (tests only; no dependencies are committed)
+node_modules/
