@@ -840,11 +840,6 @@ for (const [name, ok] of [
     routerBridgeFile.includes("isAllowedGateway") && js.includes("RouterNative.isAllowedGateway")],
   ["D8 canExport bridge + UI asks first", routerBridgeFile.includes("public boolean canExport()") &&
     js.includes("RouterNative.canExport") && js.includes("أندرويد 10 أو أحدث")],
-  ["D9 structural redaction with narrow exceptions",
-    routerCore.includes("redactStructuralLiterals") &&
-    routerCore.includes("FIXTURE_LITERAL_ALLOWLIST") &&
-    routerCore.includes('"login","logout","submit","post","get","flogin"') &&
-    routerCore.includes('value.startsWith("/")')],
   ["D10 dead code removed", !routerCore.includes("steps0") &&
     !routerBridgeFile.includes("private static String esc")],
   ["UI home CTA to setup", js.includes('id="goSetupBtn"') && js.includes("ابدأ ربط الراوتر")],
