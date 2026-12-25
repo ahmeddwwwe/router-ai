@@ -874,7 +874,14 @@ if (typeof document !== "undefined") {
     const primary = state.devices.find((d) => d.id === state.primaryDeviceId);
     $("#screen-home").innerHTML = `
       ${recoveredNote ? `<div class="card"><p class="muted" role="status">${esc(recoveredNote)}</p></div>` : ""}
-      <div class="card">
+      <div class="card connect-hero">
+        <h2>اربط راوترك</h2>
+        <div class="conn-status"><span class="badge warn">مش مربوط حقيقي لسه</span>
+          <span class="muted">الحالة الحالية: وضع Demo من غير اتصال بالراوتر.</span></div>
+        <p class="muted">الخطوات: عنوان الراوتر، بيانات الملصق، محاولة واحدة، وبعدها النتيجة. كلمة المرور للجلسة بس ومش بتتحفظ.</p>
+        <button class="btn primary" id="goSetupBtn">ابدأ ربط الراوتر</button>
+      </div>
+      <div class="card demo-numbers">
         <div class="row between"><h2>حالة النت الآن</h2>
           <span class="badge ok">متصل — تجريبي</span></div>
         <p class="muted"><span class="badge info">أرقام توضيحية</span> كل أرقام الشاشة دي للتجربة، مش قياس من راوتر حقيقي.</p>
@@ -900,20 +907,14 @@ if (typeof document !== "undefined") {
           <span class="row"><button class="btn small" data-exceed-limit="${esc(d.id)}">تخفيض لـ1 ميجا</button>
           <button class="btn small danger" data-exceed-block="${esc(d.id)}">حظر</button></span></div>`).join("")}
         <p class="muted">اختار إجراء لكل جهاز؛ مفيش حظر تلقائي من غير قرارك.</p></div>` : ""}
-      <div class="card">
-        <div class="row between"><h2>الباقة</h2>${alertBadge}</div>
+      <div class="card demo-numbers">
+        <div class="row between"><h2>الباقة <span class="badge info">Demo</span></h2>${alertBadge}</div>
         ${q.ok ? `<div class="big">${formatGB(q.remainingGB)} <span class="muted" style="font-size:15px">متبقية من ${formatGB(q.totalGB)}</span></div>
         <div class="bar" role="progressbar" aria-label="نسبة استهلاك الباقة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clamp(q.percentUsed, 0, 100))}"><i style="width:${clamp(q.percentUsed, 0, 100)}%"></i></div>
         <p class="muted">استهلكت ${formatGB(q.usedGB)} (<bdi dir="ltr">${q.percentUsed}%</bdi>) — متوسطك اليومي ${formatGB(q.avgDailyGB)}،
         ${q.daysUntilEmpty == null ? "ولا استهلاك يذكر حاليًا" : "وتكفي حوالي " + q.daysUntilEmpty + " يوم"}،
         والتجديد بعد ${q.daysLeftInCycle} يوم.${q.dailyDataValid ? "" : " تنبيه: بيانات الاستهلاك اليومي غير سليمة، فمش هنوعد إنها هتكفي."}</p>`
         : `<p class="muted">${esc(q.error)} — صححها من شاشة الباقة.</p>`}
-      </div>
-      <div class="card">
-        <h2>ربط راوترك الحقيقي</h2>
-        <p class="muted">الأرقام اللي فوق تجريبية. عشان تدخل على راوترك فعلًا: افتح الإعداد،
-        اكتشف عنوان الراوتر أو اكتبه، وحط اسم المستخدم وكلمة مرور الإعدادات من الملصق — مش كلمة مرور الواي فاي.</p>
-        <button class="btn primary" id="goSetupBtn" style="width:100%">ابدأ ربط الراوتر</button>
       </div>
       <div class="card">
         <h2>أوضاع سريعة</h2>
@@ -1377,6 +1378,12 @@ if (typeof document !== "undefined") {
     $("#screen-more").innerHTML = `
       <div class="card" id="setupCard">
         <h2>ربط الراوتر والإعداد التجريبي</h2>
+        <ol class="journey" aria-label="خطوات ربط الراوتر">
+          <li class="current"><b>1</b><span>عنوان الراوتر</span></li>
+          <li><b>2</b><span>بيانات الملصق</span></li>
+          <li><b>3</b><span>محاولة واحدة</span></li>
+          <li><b>4</b><span>النتيجة والانتظار</span></li>
+        </ol>
         <p class="muted">شكل راوترك مطابق غالبًا لـ <strong><bdi dir="ltr">ZTE ZXHN H168N</bdi></strong> بتاع <bdi dir="ltr">WE</bdi>، وده ترجيح من الشكل مش تأكيد.
         أكّد الموديل من الملصق اللي على ضهر الجهاز قبل أي ربط حقيقي.</p>
         <div class="demo-login-notice" role="note" aria-label="تنبيه: الفرق بين الحفظ التجريبي والربط الحقيقي">
@@ -1406,6 +1413,11 @@ if (typeof document !== "undefined") {
         <p class="conn-stage" id="connStage" role="status" aria-live="polite">المرحلة: جاهز</p>
         <p class="conn-result" id="connResult" role="status" aria-live="polite">لسه ما حصلش اتصال. وضع Demo شغال من غير اتصال بالراوتر، والربط الحقيقي اختياري بزر «محاولة ربط حقيقي».</p>
         <details class="conn-details"><summary>تفاصيل تقنية آمنة</summary><p id="connDetails">مفيش تشخيص لسه. التشخيص بيظهر أسماء الحقول والمسارات بس، من غير كلمة مرور أو توكن أو كوكيز.</p></details>
+        <div class="conn-actions">
+          <button type="button" class="btn ghost" id="connBackBtn">رجوع للرئيسية</button>
+          <button type="button" class="btn ghost" id="connCancelBtn">إلغاء ومسح كلمة المرور</button>
+          <button type="button" class="btn" id="connRetryBtn" disabled>إعادة المحاولة بعد الانتظار</button>
+        </div>
       </div>
 
       <div class="card">
@@ -1630,16 +1642,29 @@ if (typeof document !== "undefined") {
     function applyCooldown() {
       const btn = $("#realConnBtn"); if (!btn) return;
       let cool = 0; try { cool = window.RouterNative && RouterNative.cooldownMs ? RouterNative.cooldownMs() : 0; } catch (e) {}
+      const retry = $("#connRetryBtn");
       if (cool > 0) {
         btn.disabled = true;
         btn.textContent = "استنى " + Math.ceil(cool / 1000) + " ثانية قبل محاولة جديدة";
+        if (retry) { retry.disabled = true; retry.textContent = "إعادة المحاولة بعد " + Math.ceil(cool / 1000) + " ثانية"; }
         setTimeout(applyCooldown, 1000);
       } else {
         btn.disabled = false;
         btn.textContent = "محاولة ربط حقيقي بالراوتر";
+        if (retry) { retry.disabled = false; retry.textContent = "إعادة المحاولة"; }
       }
     }
     applyCooldown();
+    const backBtn = $("#connBackBtn");
+    if (backBtn) backBtn.onclick = () => { const p = $("#routerPass"); if (p) p.value = ""; selectScreen("home"); };
+    const cancelBtn = $("#connCancelBtn");
+    if (cancelBtn) cancelBtn.onclick = () => {
+      const p = $("#routerPass"); if (p) { p.value = ""; p.type = "password"; }
+      $("#connResult").textContent = "اتلغت المحاولة قبل ما تبدأ واتمسحت كلمة المرور من الخانة. لو المحاولة اتبعتت فعلًا ما ينفعش نلغيها، واستنى نتيجتها وفترة الانتظار.";
+      $("#connStage").textContent = "المرحلة: جاهز";
+    };
+    const retryBtn = $("#connRetryBtn");
+    if (retryBtn) retryBtn.onclick = () => { const b = $("#realConnBtn"); if (b && !b.disabled) b.click(); };
     $("#realConnBtn").onclick = async () => {
       const ip = $("#routerIp").value.trim();
       const user = $("#routerUser").value;
