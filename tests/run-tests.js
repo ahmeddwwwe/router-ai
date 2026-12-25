@@ -636,7 +636,9 @@ const uiChecks = [
   ["white on amber (large bold btn) >= 3", contrast("#ffffff", darkVars.amber) >= 3],
   /* Network / CSP posture: a strict script-src 'self' CSP could be added in
      HTML (out of scope here) because there are no inline scripts/handlers. */
-  ["no external http URLs in assets", !/https?:\/\//.test(html + css + js)],
+  ["no external http URLs in assets except CVE source link",
+    !/https?:\/\//.test((html + css + js).split(
+      "https://minanagehsalalma.github.io/cve-2021-21735-zte-zxhn-h168n-admin-compromise/").join(""))],
   ["no fetch/XHR/WebSocket/beacon", !/\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource/.test(js)],
   ["no eval / Function constructor", !/\beval\s*\(|new Function/.test(js)],
   ["only local script/style refs", [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
@@ -999,6 +1001,37 @@ scenario("diagnostic", "postLogin full inventory preserved in export", () => {
     pg.tablesDetail[0].headers[0] === "MAC" && pg.links[0].path === "/wan" &&
     pg.looksLike[0].evidence[0] === "mac-address" && pg.dataKind === "json" &&
     pg.textPreview.length === 600 && !JSON.stringify(rep).includes("session=xyz") || JSON.stringify(rep.postLogin);
+});
+scenario("diagnostic", "firmware CVE security statuses and report section", () => {
+  const cases = [["V3.5.0_EG1T2_TE","affected"],["V3.5.0_EG1T4_TE","affected"],
+    ["V3.5.0_EG1T10_ETS","fixed"],["V3.5.0_EG1T12_ETS","fixed"],
+    ["V3.5.0_EG1T7_TE","gap"],["V3.5","unproven"],["","unproven"]];
+  const rep = L.buildDiagnosticReport({verdict:"login-ok",steps:[],postLogin:{
+    firmware:"V3.5.0_EG1T2_TE",pagesFetched:1,pages:[{path:"/",status:200,bytes:10,
+      structure:{frameset:1,frames:1,iframes:0,anchors:2,scripts:2,metaRefresh:1},
+      linksFound:5,guessNote:"heuristic-from-labels",
+      forms:[{action:"/go",method:"POST",hasPasswordField:true,
+        fields:[{name:"a",type:"text",hasValue:true},{name:"b",type:"password",hasValue:false}]}],
+      textPreview:"x"}],pagesSkipped:[]}}, {});
+  const pg = rep.postLogin.pages[0];
+  return cases.every(([b,st]) => L.firmwareSecurity(b).status === st) &&
+    rep.security.cve === "CVE-2021-21735" && rep.security.build === "V3.5.0_EG1T2_TE" &&
+    rep.security.status === "affected" &&
+    rep.security.affectedAt === "V3.5.0_EG1T4_TE and earlier" &&
+    rep.security.fixedIn === "V3.5.0_EG1T10_ETS" &&
+    rep.security.source === "https://minanagehsalalma.github.io/cve-2021-21735-zte-zxhn-h168n-admin-compromise/" &&
+    rep.postLogin.security.status === "affected" &&
+    pg.structure.frameset === 1 && pg.structure.scripts === 2 && pg.linksFound === 5 &&
+    pg.guessNote === "heuristic-from-labels" &&
+    pg.forms[0].hasPasswordField === true && pg.forms[0].fields[0].hasValue === true &&
+    pg.forms[0].fields[1].hasValue === false || JSON.stringify(rep.security);
+});
+scenario("diagnostic", "firmware security card UI text and source", () => {
+  return js.includes('id="firmwareSecurity"') &&
+    js.includes("متأثر بـCVE-2021-21735") &&
+    js.includes("بيانات PPPoE واسم الشبكة وباسورد الواي فاي من غير تسجيل دخول") &&
+    js.includes("حدّث الفيرموير من WE؛ النسخة اللي بتصلحه V3.5.0_EG1T10_ETS أو أحدث") &&
+    js.includes("minanagehsalalma.github.io/cve-2021-21735") || "security card missing";
 });
 scenario("diagnostic", "removed reboot factory controls UI and sensitive", () => {
   return !js.includes('id="rebootBtn"') && !js.includes('id="factoryBtn"') &&
