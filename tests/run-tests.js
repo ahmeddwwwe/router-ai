@@ -1033,6 +1033,23 @@ scenario("diagnostic", "firmware security card UI text and source", () => {
     js.includes("حدّث الفيرموير من WE؛ النسخة اللي بتصلحه V3.5.0_EG1T10_ETS أو أحدث") &&
     js.includes("minanagehsalalma.github.io/cve-2021-21735") || "security card missing";
 });
+scenario("diagnostic", "postLogin candidate/cmapi/xhr diagnostics preserved sanitised", () => {
+  const rep = L.buildDiagnosticReport({verdict:"login-ok",steps:[],postLogin:{
+    firmware:"V3.5.0_EG1T2_TE",pagesFetched:1,pages:[{path:"/",status:200,bytes:10,
+      linksFound:4,scriptSources:["/menu.js?session=xyz"],
+      literalCandidates:["device_list.lp","wan_status.gch?session=xyz","home_t.lp"],
+      rejected:[{candidate:"/wizard_page/wizard_wlan_config_lua.lua?session=xyz",kind:"script-literal",reason:"مسار ممنوع: wizard"}],
+      cmapiErrors:[{label:"WAN",location:"html"},{label:"LAN",location:"script"}],
+      xhrProbe:{attempted:true,status:200,bytes:99,elements:3,changed:true},
+      whyNothing:"",textPreview:"home_t.lp"}],pagesSkipped:[]}}, {});
+  const pg = rep.postLogin.pages[0];
+  return pg.scriptSources[0] === "/menu.js" &&
+    pg.literalCandidates.join(",") === "device_list.lp,wan_status.gch,home_t.lp" &&
+    pg.rejected[0].candidate === "/wizard_page/wizard_wlan_config_lua.lua" &&
+    pg.cmapiErrors[0].location === "html" && pg.cmapiErrors[1].location === "script" &&
+    pg.xhrProbe.attempted === true && pg.xhrProbe.changed === true && pg.whyNothing === "" &&
+    !JSON.stringify(rep).includes("session=xyz") || JSON.stringify(pg);
+});
 scenario("diagnostic", "removed reboot factory controls UI and sensitive", () => {
   return !js.includes('id="rebootBtn"') && !js.includes('id="factoryBtn"') &&
     !L.SENSITIVE_ACTIONS.has("reboot") && !L.SENSITIVE_ACTIONS.has("factory_reset") &&
