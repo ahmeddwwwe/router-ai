@@ -169,7 +169,7 @@ public class RouterBridge {
                 RouterCore.Result r=RouterCore.connect(ip,user,pass,new RouterCore.Listener(){
                     @Override public void stage(String stage,String message){ deliverStage(stage,message); }
                 });
-                deliver(r.verdict,r.steps,r.detail);
+                deliver(r.verdict,r.steps,r.detail,r.verdictMarkersJson,r.postLoginJson);
             } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
           } finally { CONNECT_GUARD.set(false); }
         }}).start();
@@ -233,10 +233,11 @@ public class RouterBridge {
         final String js="window.__routerStage && window.__routerStage("+JSONObject.quote(stage==null?"":stage)+","+JSONObject.quote(message==null?"":message)+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }
-    private void deliver(String verdict,List<String> steps,String detail){
+    private void deliver(String verdict,List<String> steps,String detail){deliver(verdict,steps,detail,"[]","{}");}
+    private void deliver(String verdict,List<String> steps,String detail,String verdictMarkersJson,String postLoginJson){
         StringBuilder sb=new StringBuilder("{\"verdict\":"+JSONObject.quote(verdict==null?"":verdict)+",\"steps\":[");
         for(int i=0;i<steps.size();i++){if(i>0)sb.append(',');sb.append(JSONObject.quote(steps.get(i)==null?"":steps.get(i)));}
-        sb.append("],\"detail\":").append(JSONObject.quote(detail==null?"":detail)).append(",\"routerActivity\":["); java.util.List<String> acts=RouterCore.routerActivityJson(); for(int i=0;i<acts.size();i++){if(i>0)sb.append(",");sb.append(acts.get(i));} sb.append("]}");
+        sb.append("],\"detail\":").append(JSONObject.quote(detail==null?"":detail)).append(",\"verdictMarkers\":").append(verdictMarkersJson==null?"[]":verdictMarkersJson).append(",\"postLogin\":").append(postLoginJson==null?"{}":postLoginJson).append(",\"routerActivity\":["); java.util.List<String> acts=RouterCore.routerActivityJson(); for(int i=0;i<acts.size();i++){if(i>0)sb.append(",");sb.append(acts.get(i));} sb.append("]}");
         final String js="window.__routerResult && window.__routerResult("+sb+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }

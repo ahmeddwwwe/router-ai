@@ -23,6 +23,7 @@ public final class RouterCore {
     public interface Listener { void stage(String stage, String message); }
     public static final class Result {
         public final String verdict; public final List<String> steps; public final String detail;
+        public String verdictMarkersJson="[]"; public String postLoginJson="{}";
         Result(String v, List<String> s, String d) { verdict=v; steps=s; detail=d; }
     }
     static final long COOLDOWN_MS = 30000L; // safety pause, not a protocol claim
@@ -407,7 +408,8 @@ public final class RouterCore {
                 stage("verify-session","الراوتر رد بعد الدخول (HTTP "+after.code+")، وبنتحقق من الجلسة …");
                 steps.add(diagnostics(after,null));
                 Result v=verdict(after);
-                if(!v.verdict.equals("login-ok")) steps.add(afterAttemptDiagnostic(after,passwordValue,loginToken,ev));
+                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(after,8000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
+                else steps.add(afterAttemptDiagnostic(after,passwordValue,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
                 if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
@@ -426,21 +428,154 @@ public final class RouterCore {
         Result verdict(Resp after){
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.isLoginForm();
-            String low=after.body.toLowerCase(Locale.ROOT);
-            boolean logoutWord=Pattern.compile("\\blogout\\b").matcher(low).find()||after.body.contains("تسجيل الخروج");
-            int structural=0;
-            for(String w:new String[]{"dsl","wan","wlan"}) if(Pattern.compile("\\b"+w+"\\b").matcher(low).find()) structural++;
-            boolean marker=logoutWord&&structural>=2;
-            boolean iframeLogin=Pattern.compile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*[\"''][^\"'']*login[^\"'']*[\"'']")
-                .matcher(after.body).find();
+            List<String[]> markers=verdictMarkers(after.body);
+            boolean ifLogOff=false,logout=false; java.util.Set<String> structural=new java.util.HashSet<>();
+            for(String[] m:markers){ if(m[0].equals("IF_LogOff"))ifLogOff=true; if(m[0].equals("logout"))logout=true; if(m[0].startsWith("structural:"))structural.add(m[0]); }
+            boolean marker=(ifLogOff&&!after.body.contains("Frm_Password"))||(logout&&structural.size()>=2);
+            boolean iframeLogin=Pattern.compile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*[\"'][^\"']*login[^\"']*[\"']")
+                .matcher(stripScriptStyle(after.body)).find();
             String err=explicitLoginError(after.body);
-            if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
-            if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
-            if(!err.isEmpty()) return done("login-failed","ظهرت علامة خطأ صريحة من الراوتر ("+err+")، فالدخول ما نجحش. استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي.");
-            if(loginAgain) return done("unknown-session","لسه نموذج الدخول ظاهر من غير علامة خطأ صريحة، فالنتيجة غير مؤكدة: بعض فيرموير ZTE بيرجع إطار الدخول على / حتى بعد نجاح الجلسة. ما تكررش بسرعة؛ جرّب المتصفح أو ابعت التشخيص الآمن.");
-            if(marker && !iframeLogin) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
-            if(iframeLogin) return done("unknown-session","الصفحة فيها إطار iframe لصفحة دخول، فمش هنقول نجح من علامات الصفحة الخارجية لوحدها. الخطوة الجاية: جرّب الدخول من المتصفح للتأكد، وابعت التشخيص الآمن للمراجعة.");
-            return done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
+            Result r;
+            if(after.code==401||after.code==403) r=done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
+            else if(after.code<200||after.code>=400) r=done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
+            else if(!err.isEmpty()) r=done("login-failed","ظهرت علامة خطأ صريحة من الراوتر ("+err+")، فالدخول ما نجحش. استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي.");
+            else if(loginAgain) r=done("unknown-session","لسه نموذج الدخول ظاهر من غير علامة خطأ صريحة، فالنتيجة غير مؤكدة: بعض فيرموير ZTE بيرجع إطار الدخول على / حتى بعد نجاح الجلسة. ما تكررش بسرعة؛ جرّب المتصفح أو ابعت التشخيص الآمن.");
+            else if(marker && !iframeLogin) r=done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
+            else if(iframeLogin) r=done("unknown-session","الصفحة فيها إطار iframe لصفحة دخول، فمش هنقول نجح من علامات الصفحة الخارجية لوحدها. الخطوة الجاية: جرّب الدخول من المتصفح للتأكد، وابعت التشخيص الآمن للمراجعة.");
+            else r=done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
+            r.verdictMarkersJson=markersJson(markers);
+            steps.add("علامات الحكم: "+(markers.isEmpty()?"لا شيء":markersSummary(markers))+".");
+            return r;
+        }
+        static String stripScriptStyle(String body){
+            return (body==null?"":body).replaceAll("(?is)<script\\b[^>]*>.*?</script>"," ")
+                .replaceAll("(?is)<style\\b[^>]*>.*?</style>"," ").replaceAll("(?is)<!--.*?-->"," ");
+        }
+        static String markerSample(String html,int at){
+            int a=Math.max(0,at-60),b=Math.min(html.length(),at+100);
+            String x=sanitizeCaptureHtml(html.substring(a,b));
+            x=x.replaceAll("[A-Za-z0-9+/=_-]{16,}","[REDACTED-LONG]").replaceAll("\\s+"," ").trim();
+            return x.length()>180?x.substring(0,180):x;
+        }
+        /** Markers outside script/style/comments only: a logout word inside
+         * a script is not a session marker. Each: type, location, sample. */
+        static List<String[]> verdictMarkers(String body){
+            List<String[]> out=new ArrayList<>(); String html=stripScriptStyle(body);
+            Matcher im=Pattern.compile("(?is)<input\\b[^>]*\\bname\\s*=\\s*[\"']IF_LogOff[\"'][^>]*>").matcher(html);
+            if(im.find()){ String tag=im.group().toLowerCase(Locale.ROOT);
+                out.add(new String[]{"IF_LogOff",tag.contains("type=\"hidden\"")||tag.contains("type='hidden'")?"hidden-input":"input",markerSample(html,im.start())}); }
+            else { Matcher am=Pattern.compile("(?i)\\bIF_LogOff\\b").matcher(html);
+                if(am.find())out.add(new String[]{"IF_LogOff","attribute-or-text",markerSample(html,am.start())}); }
+            String visible=decodeEntities(html.replaceAll("(?is)<[^>]+>"," ")).replaceAll("\\s+"," ");
+            Matcher lm=Pattern.compile("(?i)\\blogout\\b").matcher(visible);
+            if(lm.find())out.add(new String[]{"logout","visible-text",markerSample(visible,lm.start())});
+            else if(visible.contains("تسجيل الخروج"))out.add(new String[]{"logout","visible-text",markerSample(visible,visible.indexOf("تسجيل الخروج"))});
+            else { Matcher la=Pattern.compile("(?is)<[^>]+\\b(?:href|title|value|alt)\\s*=\\s*[\"'][^\"']*\\blogout\\b[^\"']*[\"'][^>]*>").matcher(html);
+                if(la.find())out.add(new String[]{"logout","attribute",markerSample(html,la.start())}); }
+            for(String w:new String[]{"dsl","wan","wlan"}){
+                Matcher wm=Pattern.compile("(?i)\\b"+w+"\\b").matcher(visible);
+                if(wm.find())out.add(new String[]{"structural:"+w.toUpperCase(Locale.ROOT),"visible-text",markerSample(visible,wm.start())});
+            }
+            return out;
+        }
+        static String markersSummary(List<String[]> ms){ List<String> o=new ArrayList<>(); for(String[] m:ms)o.add(m[0]+"@"+m[1]); return String.join("، ",o); }
+        static String markersJson(List<String[]> ms){
+            StringBuilder b=new StringBuilder("[");
+            for(int i=0;i<ms.size();i++){if(i>0)b.append(',');b.append("{\"type\":\"").append(jsonEsc(ms.get(i)[0]))
+                .append("\",\"location\":\"").append(jsonEsc(ms.get(i)[1])).append("\",\"sample\":\"").append(jsonEsc(ms.get(i)[2])).append("\"}");}
+            return b.append(']').toString();
+        }
+
+        /* Post-login exploration: GET only, BFS depth 2, same origin,
+         * no query, dangerous-path denylist, 12 pages / 256KB / 8s,
+         * sequential. Links come only from pages the router returned. */
+        static final String[] EXPLORE_DENY={"reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin"};
+        String explorePostLogin(Resp root,long budgetMs)throws Exception{
+            long start=System.nanoTime();
+            List<String> pages=new ArrayList<>(),skipped=new ArrayList<>(),checked=new ArrayList<>();
+            String firmware="",fwSource="",fwEvidence="";
+            java.util.ArrayDeque<Object[]> queue=new java.util.ArrayDeque<>();
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            queue.add(new Object[]{root,0}); seen.add(safePath(root.uri));
+            int fetched=0;
+            while(!queue.isEmpty()){
+                Object[] item=queue.poll(); Resp page=(Resp)item[0]; int depth=(Integer)item[1];
+                String path=safePath(page.uri); checked.add(path);
+                int bytes=page.body==null?0:page.body.getBytes(StandardCharsets.UTF_8).length;
+                if(bytes>262144||page.truncated){ skipped.add(skipJson(path,"أكبر من 256KB")); continue; }
+                fetched++;
+                String[] fw=firmwareEvidence(page.body);
+                if(firmware.isEmpty()&&!fw[0].isEmpty()){firmware=fw[0];fwSource=path;fwEvidence=fw[1];}
+                pages.add(pageJson(page,bytes));
+                if(depth>=2)continue;
+                for(String link:extractLinks(page.body)){
+                    if((System.nanoTime()-start)/1000000L>=budgetMs){ skipped.add(skipJson(path,"وقفنا عند حد الميزانية")); queue.clear(); break; }
+                    String raw=link.trim();
+                    if(raw.isEmpty()||raw.startsWith("#")||raw.toLowerCase(Locale.ROOT).startsWith("javascript:")||raw.toLowerCase(Locale.ROOT).startsWith("mailto:")){skipped.add(skipJson(raw.isEmpty()?path:raw,"رابط غير قابل للجلب"));continue;}
+                    if(raw.contains("?")){skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));continue;}
+                    URI next; try{next=resolveAgainst(page.uri,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));continue;}
+                    if(next.getRawQuery()!=null){skipped.add(skipJson(safePath(next),"فيه query"));continue;}
+                    if(!sameOrigin(root.uri,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));continue;}
+                    String np=safePath(next),low=np.toLowerCase(Locale.ROOT); String deny="";
+                    for(String d:EXPLORE_DENY)if(low.contains(d)){deny=d;break;}
+                    if(!deny.isEmpty()){skipped.add(skipJson(np,"مسار ممنوع: "+deny));continue;}
+                    if(seen.contains(np))continue;
+                    if(fetched+queue.size()>=12){skipped.add(skipJson(np,"سقف 12 صفحة"));continue;}
+                    seen.add(np);
+                    if((System.nanoTime()-start)/1000000L>=budgetMs){skipped.add(skipJson(np,"وقفنا عند حد الميزانية"));break;}
+                    long t0=System.nanoTime(); Resp r;
+                    try{r=raw("GET",next,null,page.uri,false);}
+                    catch(Exception e){recordRouterActivity("GET",next,0,(System.nanoTime()-t0)/1000000L,0);skipped.add(skipJson(np,"فشل الجلب: "+e.getClass().getSimpleName()));continue;}
+                    recordRouterActivity("GET",next,r.code,(System.nanoTime()-t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
+                    if(r.code>=300&&r.code<400){skipped.add(skipJson(np,"تحويل HTTP "+r.code+" لا يُتابع في الاستكشاف"));continue;}
+                    queue.add(new Object[]{r,depth+1});
+                }
+            }
+            if(firmware.isEmpty())steps.add("إصدار الفيرموير الكامل غير موجود في صفحات ما بعد الدخول؛ اتفحص "+checked.size()+" مسار: "+String.join("، ",checked)+".");
+            else steps.add("إصدار الفيرموير الكامل: "+firmware+" (المصدر "+fwSource+").");
+            steps.add("بيانات الراوتر بعد الدخول: جرد "+pages.size()+" صفحة، تخطي "+skipped.size()+".");
+            StringBuilder b=new StringBuilder();
+            b.append("{\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
+             .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"pagesFetched\":").append(pages.size())
+             .append(",\"checkedPaths\":[");
+            for(int i=0;i<checked.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(checked.get(i))).append('"');}
+            b.append("],\"pages\":[").append(String.join(",",pages)).append("],\"pagesSkipped\":[").append(String.join(",",skipped)).append("]}");
+            return b.toString();
+        }
+        static String skipJson(String path,String reason){
+            String p=path==null?"":path.split("\\?")[0];
+            return "{\"path\":\""+jsonEsc(p)+"\",\"reason\":\""+jsonEsc(reason)+"\"}";
+        }
+        static List<String> extractLinks(String html){
+            List<String> out=new ArrayList<>(); if(html==null)return out;
+            Matcher m=Pattern.compile("(?is)<(a|area)\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))|<(frame|iframe)\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(stripScriptStyle(html));
+            while(m.find()){String v=firstNonNull(m.group(2),m.group(3),m.group(4),m.group(6),m.group(7),m.group(8)); if(v!=null)out.add(decodeEntities(v));}
+            return out;
+        }
+        static String visibleText(String html){
+            String x=sanitizeCaptureHtml(stripScriptStyle(html));
+            x=decodeEntities(x.replaceAll("(?is)<[^>]+>"," ")).replaceAll("\\s+"," ").trim();
+            x=x.replaceAll("[A-Za-z0-9+/=_-]{16,}","[REDACTED-LONG]");
+            return x;
+        }
+        static String pageJson(Resp r,int bytes){
+            String vis=visibleText(r.body); if(vis.length()>400)vis=vis.substring(0,400);
+            int tables=countMatches(r.body,"(?is)<table\\b"),rows=countMatches(r.body,"(?is)<tr\\b");
+            return "{\"path\":\""+jsonEsc(safePath(r.uri))+"\",\"status\":"+r.code+",\"bytes\":"+bytes
+                +",\"title\":\""+jsonEsc(titleOf(r.body))+"\",\"tables\":"+tables+",\"rows\":"+rows
+                +",\"textPreview\":\""+jsonEsc(vis)+"\"}";
+        }
+        static int countMatches(String s,String pat){int n=0;Matcher m=Pattern.compile(pat).matcher(s==null?"":s);while(m.find())n++;return n;}
+        /** Full build pattern, or a labelled version line. Returns
+         * {value, sanitised evidence line}; empty when not present. */
+        static String[] firmwareEvidence(String html){
+            if(html==null)return new String[]{"",""};
+            String vis=visibleText(html);
+            Matcher lm=Pattern.compile("(?i)(Software Version|Firmware Version|Bootrom|Hardware Version)\\s*[:：]?\\s*([^\\s<>]{2,80})").matcher(vis);
+            if(lm.find()){String ev=lm.group(1)+" "+lm.group(2); return new String[]{lm.group(2),ev};}
+            String build=firmwareBuild(html+" "+vis);
+            if(!build.isEmpty())return new String[]{build,build};
+            return new String[]{"",""};
         }
         String fetchScripts(Resp page){
             StringBuilder all=new StringBuilder(); boolean complete=true;
