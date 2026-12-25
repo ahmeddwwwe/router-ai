@@ -240,7 +240,7 @@ function detectIntents(text, device) {
   if (/(غير|بدل|عدل|حط).{0,16}(dns|دي ان اس)/i.test(text)) add("change_dns");
   if (/(اقطع|قطعت|افصل|فصلت|اقفل|قفلت).{0,14}(النت )?(عن الكل|عن الجميع|عن كل الاجهزه|كله|الكل)/.test(text)) add("cut_all");
   if (/(احظر|تحظر|امنع|تمنع|بلوك|اقطع النت عن|تقطع النت عن|افصل النت عن)/.test(text) && device) add("block_device");
-  if (/(الغي الحظر|فك الحظر|اسمح|رجع النت|شغل النت ل)/.test(text) && device) add("unblock_device");
+  if (/(الغي الحظر|تلغي الحظر|فك الحظر|تفك الحظر|متفكش الحظر|متلغيش الحظر|اسمح|رجع النت|شغل النت ل)/.test(text) && device) add("unblock_device");
   if (/(قلل|حدد|خلي|اجعل|زود|ارفع).{0,16}(سرعه|السرعه)/.test(text) && device) add("set_speed_limit");
   for (const [mode, re] of MODE_PATTERNS) if (re.test(text)) add("set_mode:" + mode);
   if (/(شبكه الضيوف|شبكه ضيوف)/.test(text)) add("guest");
@@ -300,9 +300,9 @@ function parseCommand(rawText, devices, pending) {
   /* 2) Negation guard. "غير باسورد" is a change verb, not negation;
         "الغي الحظر" is an unblock, handled below, not a negation. */
   const negated = /(^|\s)(لا|مش|مات|مت|اوعي|بلاش)\s/.test(text) ||
-    /(مش عايز|مش عاوز|ما تعملش|متعملش|متحظرش|متقطعش|متقفلش|لا تحظر|لا تقطع|لا تقفل|لا تغير)/.test(text);
+    /(مش عايز|مش عاوز|ما تعملش|متعملش|متحظرش|متفكش|متلغيش|متقطعش|متقفلش|لا تحظر|لا تقطع|لا تقفل|لا تغير)/.test(text);
   const intents = detectIntents(text, device);
-  if (negated && intents.length && !/الغي الحظر|فك الحظر/.test(text))
+  if (negated && intents.length && !(/(الغي|تلغي|فك|تفك) الحظر/.test(text) && !/(لا|مش|ما|مت|بلاش|اوعي)\s*(تلغي|تفك|تسمح|ترجع)/.test(text)))
     return { action: "negated", reason: "negation_guard", candidates: intents };
 
   /* 3) Interrogative guard: asking how/if is not asking to do it.
@@ -353,7 +353,7 @@ function parseCommand(rawText, devices, pending) {
     return { action: "unknown", reason: "guest_needs_verb" };
   }
 
-  if (/(الغي الحظر|فك الحظر|اسمح|رجع النت|شغل النت ل)/.test(text) && device)
+  if (/(الغي الحظر|تلغي الحظر|فك الحظر|تفك الحظر|متفكش الحظر|متلغيش الحظر|اسمح|رجع النت|شغل النت ل)/.test(text) && device)
     return { action: "unblock_device", deviceId: device.id, deviceName: device.name };
   if (/(احظر|امنع|بلوك|اقطع النت عن|افصل النت عن)/.test(text)) {
     if (device) return { action: "block_device", deviceId: device.id, deviceName: device.name };
@@ -1781,6 +1781,12 @@ if (typeof document !== "undefined") {
         state: serializeState(state)
       }, null, 2);
       try {
+        if (window.RouterNative && RouterNative.saveExport) {
+          if (!RouterNative.saveExport(payload)) throw new Error("native export failed");
+          logAction("تصدير نسخة احتياطية JSON");
+          toast("اتصدّرت نسخة JSON فعلية في التنزيلات من غير أي أسرار");
+          return;
+        }
         const blob = new Blob([payload], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
