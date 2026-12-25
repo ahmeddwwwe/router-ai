@@ -1,3 +1,22 @@
+## 2.8.7-debug (versionCode 40)
+
+- فحوصات قراءة بس لصفحات مسمّاة من مصدر منشور، وبتتحفظ بس لو العلامة المذكورة موجودة في الرد: سلسلة DSL (`getpage.lua?pid=1002&nextpage=Internet_AdminInternetStatus_DSL_t.lp` بعدها `common_page/internet_dsl_interface_lua.lua` بـReferer الصفحة) بعلامة `OBJ_DSLINTERFACE_ID`، وسلسلة منافذ LAN (`Localnet_LocalnetStatusAd_t.lp` بعدها `common_page/lanStatus_lua.lua`) بعلامة `OBJ_ETH_ID`، وصفحتين مرشحتين من مصدر منشور لموديل قريب: `Basic_clients_lua.lua` بعلامة `OBJ_CLIENTS_ID` و`Internet_WANInfo_lua.lua` بعلامة `OBJ_TOTALSPEED_ID`.
+- أي فحص من دول بيتسجل في `probes` و`navRequests` بـ`origin:"published-candidate"` ومعاه `source`؛ ولو العلامة مش موجودة: `found:false` ومفيش أي حقل ومفيش أي رقم — الشاشة تقول «غير متاح».
+- حقول DSL المعروفة بس هي اللي تتعرض (نزول/صعود/هامش ضوضاء/توهين/بروفايل...)، ومنافذ LAN بتتعرض كـ«منافذ الشبكة (مش قائمة أجهزة)».
+- `devicemanag` و`accountmanag` اتضافوا للـdenylist: أي محاولة تنفيذ لإعادة التشغيل أو إدارة الحسابات مرفوضة في الاستكشاف.
+
+## 2.8.6-debug (versionCode 39)
+
+- `Menu3Location` بقى مسموح كمعامل تالت لنفس نقطة التنقّل `getpage.lua` (رقم لحد خانتين)، لأنه موجود في روابط الفيرموير نفسه: `getpage.lua?pid=123&nextpage=ManagDiag_LogManag_t.lp&Menu3Location=0` (دليل من كود استغلال منشور لـH168N). أي معامل رابع يفضل مرفوض.
+- `pid` مش ثابت: الدليل المنشور بيستخدم 101 و123 و1002 لصفحات مختلفة، فالتطبيق بيمشي على روابط الفيرموير نفسه ومش بيخترع pid.
+
+## 2.8.5-debug (versionCode 38)
+
+- نقطة التنقّل الوحيدة مسموحة: `getpage.lua` بنفس الأصل وGET فقط، وبمعاملَي `pid` و`nextpage` (الاسم الصغير هو اسم الفيرموير نفسه، مثبت من تحليل httpd المنشور لـH168N؛ و`nextPage` مقبول كاسم بديل لأنه الشكل اللي التطبيق كان بيولّده)، وأي معامل تاني أو أي مسار تاني فيه query يفضل مرفوض وبيتسجل بالاسم بس. `nextpage` بيتحقق شكله (حروف/أرقام/`.`/`_`/`-` بحد 120، بلا `/` ولا `%`) وبيتطبق عليه نفس الـdenylist بعد ما يتحل، لأن ده المكان اللي صفحة reset/reboot ممكن تتخبى فيه.
+- كل طلب تنقّل بيتسجل في التقرير بـ`navRequests[{path,params,nextPage,status,bytes}]`، والتقرير بيوضح العقد المسموح في `navAllowed{endpoint,params,alias,source}`، والصفحة نفسها بقت بتحمل `nav{params,nextPage}`.
+- سقف الاستكشاف اتوسّع من 20 لـ60 صفحة والميزانية من 15 لـ45 ثانية، لأن 58 صفحة كانت بتتخطى عند السقف بعد ما التنقّل بقى مسموح.
+- `queryCandidates` كانت بتضيع من التقرير: الكود كان بيبعتها و`app.js` كان بيعيد بناء `postLogin` بقائمة مفاتيح ثابتة من غيرها. اتضاف المفتاح و`navRequests`، وسقف الصفحات المعروضة اتوسّع لـ60.
+
 ## 2.8.4-debug (versionCode 37)
 
 - استكشاف ما بعد الدخول يقرأ `<script src>` والـinline scripts والنص الظاهر: مرشحات أسماء ملفات `.lp/.gch/.lua/.html/.htm/.asp/.cgi/.xml/.json` نسبية أو مطلقة وأي string يبدأ بـ`/`، بنفس فلاتر نفس الأصل ومنع query وdenylist وعمق 3. لكل صفحة `linksFound` و`scriptSources` و`literalCandidates` (حتى 40 منقاة) و`rejected[{candidate,reason}]` و`whyNothing`.
