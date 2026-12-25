@@ -676,9 +676,14 @@ function serializeState(state) {
 
 function generateDemoPassword(rand) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  const r = typeof rand === "function" ? rand : Math.random;
   let out = "";
-  for (let i = 0; i < 10; i++) out += chars[Math.floor(r() * chars.length) % chars.length];
+  if (typeof rand === "function") {
+    for (let i = 0; i < 10; i++) out += chars[Math.floor(rand() * chars.length) % chars.length];
+    return out;
+  }
+  const buf = new Uint32Array(10);
+  crypto.getRandomValues(buf);
+  for (let i = 0; i < 10; i++) out += chars[buf[i] % chars.length];
   return out;
 }
 
@@ -1183,7 +1188,7 @@ if (typeof document !== "undefined") {
   function pushChat(role, text) {
     state.chat.push({ role, text });
     state.chat = state.chat.slice(-MAX_CHAT);
-    save();
+    // No save(): chat is session-only and serializeState strips it.
   }
   function renderAssistant() {
     const p = providerStatus();
@@ -1790,7 +1795,7 @@ if (typeof document !== "undefined") {
       }, null, 2);
       try {
         if (window.RouterNative && RouterNative.saveExport) {
-          if (!RouterNative.saveExport(payload)) throw new Error("native export failed");
+          if (!RouterNative.saveExport(payload)) throw new Error("native export failed: " + (RouterNative.lastExportError ? RouterNative.lastExportError() : "unknown"));
           logAction("تصدير نسخة احتياطية JSON");
           toast("اتصدّرت نسخة JSON في التنزيلات بعد تنقية الأسرار المعروفة؛ راجعها قبل المشاركة");
           return;
@@ -1804,7 +1809,7 @@ if (typeof document !== "undefined") {
         logAction("تصدير نسخة احتياطية JSON");
         toast("اتصدّرت نسخة JSON بعد تنقية الأسرار المعروفة؛ راجعها قبل المشاركة");
       } catch (e) {
-        toast("فشل التصدير في المتصفح ده؛ جرّب من متصفح تاني.");
+        toast("فشل التصدير (" + (e && e.message ? e.message : "غير معروف") + ")؛ جرّب من متصفح تاني.");
       }
     };
     $("#rebootBtn").onclick = async () => {
