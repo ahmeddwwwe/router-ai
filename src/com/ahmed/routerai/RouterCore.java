@@ -529,6 +529,18 @@ public final class RouterCore {
          * only from pages the router returned; nothing is guessed and
          * no write endpoint is ever called. */
         static final String[] EXPLORE_DENY={"reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin"};
+        /** Denylist match on whole path segments only (boundaries
+         *  / _ - .), never substring: "del" must not block "model" or
+         *  "device_model", while "del_device", "device-del" and
+         *  "delete.html" still match. Returns the matched token or "". */
+        static String exploreDenyToken(String path){
+            if(path==null)return "";
+            for(String seg:path.toLowerCase(Locale.ROOT).split("[/_\\-.]")){
+                if(seg.isEmpty())continue;
+                for(String d:EXPLORE_DENY)if(seg.equals(d))return d;
+            }
+            return "";
+        }
         static int explorePriority(String path){
             String low=path==null?"":path.toLowerCase(Locale.ROOT);
             if(low.contains("device")||low.contains("client")||low.contains("host")||low.contains("dhcp")||low.contains("lan"))return 0;
@@ -592,8 +604,7 @@ public final class RouterCore {
                     URI next; try{next=resolveAgainst(page.uri,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));continue;}
                     if(next.getRawQuery()!=null){skipped.add(skipJson(safePath(next),"فيه query"));continue;}
                     if(!sameOrigin(root.uri,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));continue;}
-                    String np=safePath(next),low=np.toLowerCase(Locale.ROOT); String deny="";
-                    for(String d:EXPLORE_DENY)if(low.contains(d)){deny=d;break;}
+                    String np=safePath(next); String deny=exploreDenyToken(np);
                     if(!deny.isEmpty()){skipped.add(skipJson(np,"مسار ممنوع: "+deny));continue;}
                     if(seen.contains(np))continue;
                     seen.add(np);
