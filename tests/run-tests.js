@@ -792,7 +792,7 @@ for(const [name,ok] of [
   ["v35 cooldown single-flight", routerBridge.includes("IN_FLIGHT") && routerBridge.includes("COOLDOWN_MS")],
   ["v35 sent-field names diagnostic", routerBridge.includes("الحقول (أسماء وأنواع فقط)")],
   ["v35 no send without proof", routerBridge.includes("unknown-form") && routerBridge.includes("ما بعتنا أي بيانات")],
-  ["verdict word boundaries", routerBridge.includes("structural>=2")],
+  ["verdict word boundaries", routerBridge.includes("structural.size()>=2")],
   ["fake == not assignment", routerBridge.includes("(?!=)")],
   ["fetchScripts fail closed >12", routerBridge.includes("srcs.size()>12")],
   ["no Date.parse cookie", !routerBridge.includes("Date.parse(")],
@@ -924,6 +924,19 @@ scenario("diagnostic", "activity ring 500 dropped count and report section has n
     rep.activityLog.entries[0].label.includes("زر 5")&&rep.activityLog.entries[0].path==="/login"&&
     rep.activityLog.entries[0].status===200&&!str.includes("hunter2secret")&&!str.includes("tok12345")&&
     !str.includes("sess99")&&!str.includes("session=xyz")||str.slice(0,500);
+});
+scenario("diagnostic", "verdict markers and postLogin inventory sanitised", () => {
+  const rep=L.buildDiagnosticReport({verdict:"login-ok",detail:"x",steps:[],
+    verdictMarkers:[{type:"IF_LogOff",location:"hidden-input",sample:"<input name='IF_LogOff' value='hunter2secret'>"}],
+    postLogin:{firmware:"V3.5.0_EG1T4_TE",firmwareSource:"/status",firmwareEvidence:"Software Version V3.5.0_EG1T4_TE",
+      pagesFetched:2,checkedPaths:["/","/status?session=xyz"],
+      pages:[{path:"/status?session=xyz",status:200,bytes:123,title:"Status",tables:1,rows:2,textPreview:"DSL password=<redacted>"}],
+      pagesSkipped:[{path:"/reboot",reason:"مسار ممنوع: reboot"}]}},{});
+  const str=JSON.stringify(rep);
+  return rep.attempt.verdictMarkers[0].type==="IF_LogOff"&&rep.postLogin.firmware==="V3.5.0_EG1T4_TE"&&
+    rep.postLogin.pagesFetched===2&&rep.postLogin.pages[0].path==="/status"&&
+    rep.postLogin.pagesSkipped[0].reason.includes("reboot")&&
+    !str.includes("hunter2secret")&&!str.includes("session=xyz")||str;
 });
 scenario("diagnostic", "report with no attempt is honest", () => {
   const rep = L.buildDiagnosticReport(null, {});
