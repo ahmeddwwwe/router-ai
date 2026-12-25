@@ -17,6 +17,14 @@ public class MockRouterTest {
         for(String p:new String(body,StandardCharsets.UTF_8).split("&")){int i=p.indexOf('=');String k=URLDecoder.decode(i<0?p:p.substring(0,i),"UTF-8");String v=i<0?"":URLDecoder.decode(p.substring(i+1),"UTF-8");m.computeIfAbsent(k,x->new ArrayList<>()).add(v);}
         return m;
     }
+    /** Fixture files are required evidence: missing = loud failure, no skip. */
+    static String readFixture(String path)throws Exception{
+        java.nio.file.Path fp=java.nio.file.Path.of(path);
+        if(!java.nio.file.Files.isRegularFile(fp))
+            throw new IllegalStateException("FIXTURE MISSING (fail, not skip): "
+                +fp.toAbsolutePath()+" — restore tests/fixtures from the repo");
+        return java.nio.file.Files.readString(fp);
+    }
     public static void main(String[] args)throws Exception{
         final byte[][] posted={null}; final String[] cookieSeen={""}; final String[] referer={""};
         RouterCore.Transport a=(method,uri,body,ref,xhr,jar,session)->{
@@ -293,6 +301,226 @@ public class MockRouterTest {
         RouterCore.Result rgi=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","secret",null,git);
         check("G incomplete webSubmit sends nothing",rgi.verdict.equals("unknown-form")&&!giPosted[0]
             &&String.join(" ",rgi.steps).contains("addParameter('Username'"));
+        // ---- Review fixes D1-D11 acceptance tests (add-only) ----
+        // D1: real sanitised fixture read from disk, not built in this file.
+        String fixtureHtml=readFixture("tests/fixtures/zte-zxhn-h168n-v3.5-login.html");
+        String fixtureScripts=readFixture("tests/fixtures/zte-zxhn-h168n-v3.5-login-scripts.js");
+        String fixtureReadme=readFixture("tests/fixtures/README.md");
+        check("D1 fixture provenance date+firmware",
+            fixtureReadme.contains("2026-12-25")&&fixtureReadme.contains("ZXHN H168N V3.5"));
+        RouterCore.Form fixtureForm=RouterCore.chooseForm(fixtureHtml);
+        check("D1 fixture form fields",fixtureForm!=null&&fixtureForm.isLoginForm()
+            &&fixtureForm.has("Frm_Username")&&fixtureForm.has("Frm_Password")
+            &&fixtureForm.has("FakePasPassword"));
+        check("D1 fixture jquery relative scripts",
+            fixtureHtml.contains("jquery/jquery-1.7.2.min.js")
+            &&fixtureHtml.contains("jquery/jquery.validate.min.js"));
+        RouterCore.ScriptEvidence fixtureEv=RouterCore.analyzeScripts(fixtureScripts,fixtureForm);
+        check("D1 fixture token endpoint+formula+webSubmit",
+            "/function_module/login_module/login_page/logintoken_lua.lua".equals(fixtureEv.tokenEndpoint)
+            &&fixtureEv.formula!=null&&!fixtureEv.formula.upper&&!fixtureEv.formula.tokenFirst
+            &&fixtureEv.webSubmitComplete()&&"".equals(fixtureEv.scriptAction)
+            &&fixtureEv.scriptFieldNames().equals(List.of("Username:user","Password:hash","action:literal")));
+        final byte[][] fxPosted={null};
+        RouterCore.Transport fxt=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(u.getScheme().equals("http"))return resp(302,"","Location","https://192.168.1.1:443/");
+          if(pp.equals("/")&&m.equals("POST")){fxPosted[0]=bb;return resp(200,"<html>Logout WAN DSL</html>");}
+          if(pp.equals("/"))return resp(200,fixtureHtml.replace("</body>",
+              "<script>"+fixtureScripts+"</script></body>"));
+          if(pp.startsWith("/jquery/"))return resp(200,"var jq=1;");
+          if(pp.equals("/function_module/login_module/login_page/logintoken_lua.lua"))
+            return resp(200,"<root><g_loginToken>tok12345</g_loginToken></root>","Content-Type","text/xml");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rfx=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","p@ss word",null,fxt);
+        Map<String,List<String>> fxf=form(fxPosted[0]);
+        check("D1 fixture login ok, script fields only",rfx.verdict.equals("login-ok")
+            &&fxf.size()==3
+            &&fxf.getOrDefault("Username",List.of()).equals(List.of("admin"))
+            &&fxf.getOrDefault("Password",List.of()).equals(List.of(RouterCore.sha256Hex("p@ss word"+"tok12345")))
+            &&fxf.getOrDefault("action",List.of()).equals(List.of("login")));
+        check("D1 fixture diagnostics no secrets",
+            rfx.steps.stream().noneMatch(x->x.contains("tok12345")||x.contains("p@ss")));
+
+        // D4/U: https upgrade ports + path
+        check("U1 https upgrade 8080->8443 allowed",
+            RouterCore.allowedTransition(URI.create("http://192.168.1.1:8080/"),URI.create("https://192.168.1.1:8443/")));
+        check("U2 https upgrade same port allowed",
+            RouterCore.allowedTransition(URI.create("http://192.168.1.1:8080/"),URI.create("https://192.168.1.1:8080/")));
+        check("U3 upgrade to another host still rejected",
+            !RouterCore.allowedTransition(URI.create("http://192.168.1.1:8080/"),URI.create("https://192.168.1.10:8443/")));
+        check("U4 upgrade keeps page path",
+            RouterCore.resolveAgainst(URI.create("https://192.168.1.1:8443/login/index.ghtml"),"js/a.js")
+                .equals(URI.create("https://192.168.1.1:8443/login/js/a.js")));
+
+        // D3/S: success page carrying an unrelated change-password form
+        RouterCore.Transport pw=(m,u,bb,ref,x,jar,sess2)->{
+            String pp=u.getPath();
+            if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;"
+                +"Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script>"
+                +"<form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'>"
+                +"<input type='hidden' name='Frm_Password'></form>");
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+            if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN"
+                +"<form method='post' action='/acc'><input type='password' name='newPass'></form></html>");
+            return resp(404,"");
+        };
+        RouterCore.resetGuardForTest();
+        check("S1 success page with password form is login-ok",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,pw).verdict.equals("login-ok"));
+        check("S2 real login form still login-failed",
+            RouterCore.chooseForm("<form method='post' action='/go'><input name='Frm_Username'>"
+                +"<input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>")
+                .isLoginForm());
+
+        // D2/P: second webSubmitForm shape
+        String lib2="var n='0123456789abcdef';var JS_SHA256_NO_COMMON_JS=1;l.sha224=d(!0);";
+        String shape2=lib2+"function webSubmitForm(){this.Form=this.CreateNewSubmitForm();}"
+            +"function g_loginToken(xml){var xmlObj=$(xml).text();var Password=$('#Frm_Password').val();"
+            +"var SHA256Password=sha256(Password+xmlObj);var LoginFormObj=new webSubmitForm();"
+            +"$('#Frm_Password').val(SHA256Password);"
+            +"LoginFormObj.addParameter('Username',$('#Frm_Username').val());"
+            +"LoginFormObj.addParameter('Password',$('#Frm_Password').val());"
+            +"LoginFormObj.Form.submit();}";
+        RouterCore.ScriptEvidence ev2=RouterCore.analyzeScripts(shape2,hf);
+        check("P1 Frm_Password.value hash only when formula proven AND written into it",
+            ev2.formula!=null&&ev2.scriptFieldNames().contains("Password:hash"));
+        check("P2 still unproven without a formula",
+            RouterCore.analyzeScripts("LoginFormObj.addParameter('Password',$('#Frm_Password').val());",hf)
+                .scriptFieldNames().contains("Password:unknown"));
+
+        // D5/T: slow scripts still leave time for the POST (~3s)
+        final boolean[] posted2={false};
+        RouterCore.Transport slow=(m,u,bb,ref,x,jar,sess2)->{
+            String pp=u.getPath();
+            if(pp.equals("/"))return resp(200,"<script src='/js/a.js'></script><script>var u='/t/logintoken_lua.lua';"
+                +"function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();"
+                +"FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'>"
+                +"<input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+            if(pp.equals("/js/a.js")){Thread.sleep(3000);return resp(200,"var x=1;");}
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+            if(pp.equals("/go")){posted2[0]=true;return resp(200,"<html>Logout WAN DSL</html>");}
+            return resp(404,"");
+        };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rs=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,slow);
+        check("T1 slow scripts still leave time for the POST",posted2[0]);
+        check("T2 slow-script timeout is not reported as unreachable",
+            !rs.verdict.equals("unreachable"));
+        check("T3 deadline 45s + post reserve",
+            RouterCore.TOTAL_DEADLINE_MS==45000L&&RouterCore.POST_RESERVE_MS==9000L);
+
+        // D7/A: gateway allowlist single source + honest message
+        check("A1 gateway allowlist is single source",
+            RouterCore.isAllowedGateway("192.168.1.1")&&!RouterCore.isAllowedGateway("192.168.8.1")
+            &&RouterCore.connect("192.168.8.1","a","b",null).verdict.equals("rejected"));
+        check("A2 rejection message names the allowed set",
+            RouterCore.connect("192.168.8.1","a","b",null).detail.contains("192.168.1.1"));
+
+        // D9/R: structural redaction, whatever the variable is called
+        check("R1 short var literal redacted",
+            !String.join(" ",RouterCore.fixtureSnippets("var p='hunter2secret';Frm_Password.value=sha256(p+g_loginToken);"))
+                .contains("hunter2secret"));
+
+        // D6/C: TLS pinning fails closed without a store (last: restores store)
+        RouterCore.setCertPinStore(null);
+        boolean threw=false;
+        try{
+            RouterCore.applyTlsPinning(null,new URI("https://192.168.1.1/"),new ArrayList<>());
+        }catch(java.security.cert.CertificateException e){threw=true;}
+        check("C1 no pin store fails closed",threw);
+        RouterCore.setCertPinStore(new RouterCore.CertPinStore(){
+            final java.util.Map<String,String> mm=new java.util.HashMap<>();
+            public String get(String h){return mm.get(h);} public void put(String h,String pp){mm.put(h,pp);}
+        });
+        boolean storePassed=false;
+        try{
+            RouterCore.applyTlsPinning(null,new URI("https://192.168.1.1/"),new ArrayList<>());
+        }catch(NullPointerException e){storePassed=true; // reached c.setSSLSocketFactory: store check passed
+        }catch(Exception e){storePassed=false;}
+        check("C2 store present does not throw before handshake",storePassed);
+        RouterCore.setCertPinStore(null);
+
+        // ---- Reviewer tightening (add-only) ----
+        // D2: no actual write into Frm_Password => unknown, blocks complete
+        String shapeNoWrite=lib2+"function webSubmitForm(){this.Form=this.CreateNewSubmitForm();}"
+            +"function g_loginToken(xml){var xmlObj=$(xml).text();var Password=$('#Frm_Password').val();"
+            +"var SHA256Password=sha256(Password+xmlObj).toLowerCase();var LoginFormObj=new webSubmitForm();"
+            +"LoginFormObj.addParameter('Username',$('#Frm_Username').val());"
+            +"LoginFormObj.addParameter('Password',$('#Frm_Password').val());"
+            +"LoginFormObj.Form.submit();}";
+        RouterCore.ScriptEvidence evNW=RouterCore.analyzeScripts(shapeNoWrite,hf);
+        check("P3 no hash write into Frm_Password stays unknown",
+            evNW.scriptFieldNames().contains("Password:unknown")&&!evNW.webSubmitComplete());
+        check("P4 write proof flag separates shapes",
+            ev2.frmPasswordHashWritten&&!evNW.frmPasswordHashWritten);
+        // _sessionTOKEN literal: not unknown, does not block completeness
+        String shapeTok=lib+gLogin.replace("LoginFormObj.Form.submit();",
+            "LoginFormObj.addParameter('_sessionTOKEN','abc123');LoginFormObj.Form.submit();");
+        RouterCore.ScriptEvidence evTok=RouterCore.analyzeScripts(shapeTok,hf);
+        check("P5 _sessionTOKEN literal not unknown, complete",
+            evTok.scriptFieldNames().contains("_sessionTOKEN:literal")&&evTok.webSubmitComplete());
+        String shapeTokVar="var _sessionTOKEN='xyz789';"+lib+gLogin.replace("LoginFormObj.Form.submit();",
+            "LoginFormObj.addParameter('_sessionTOKEN',_sessionTOKEN);LoginFormObj.Form.submit();");
+        RouterCore.ScriptEvidence evTokVar=RouterCore.analyzeScripts(shapeTokVar,hf);
+        check("P6 _sessionTOKEN literal var not unknown, complete",
+            evTokVar.scriptFieldNames().contains("_sessionTOKEN:literal")&&evTokVar.webSubmitComplete());
+        // verdict: Frm_Username without Frm_Password on success page
+        RouterCore.Transport su=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<form method='post' action='/acc'><input name='Frm_Username' value='admin'></form></html>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        check("S3 success with Frm_Username but no Frm_Password is login-ok",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,su).verdict.equals("login-ok"));
+        // verdict: login form inside iframe (inline) still login-failed
+        RouterCore.Transport sif=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<iframe><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='Frm_Password'></form></iframe></html>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        check("S4 login form inside iframe is login-failed",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,sif).verdict.equals("login-failed"));
+        // verdict: iframe src to login page blocks success claim
+        final int[] sif2Gets={0};
+        RouterCore.Transport sif2=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/")&&++sif2Gets[0]>1)return resp(200,"<html><a>Logout</a> DSL WAN<iframe src='/login.ghtml'></iframe></html>");
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/go"))return resp(200,"<html><a>Logout</a> DSL WAN<iframe src='/login.ghtml'></iframe></html>");
+          if(pp.equals("/login.ghtml"))return resp(200,"<html>Logout WAN DSL</html>");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        check("S5 iframe src login blocks success claim",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,sif2).verdict.equals("unknown-session"));
+        // D5 timeouts: after POST unknown-session; before page unreachable;
+        // after page unknown-form
+        RouterCore.Transport tPost=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<r><g_loginToken>tok12345</g_loginToken></r>");
+          if(pp.equals("/go"))throw new SocketTimeoutException("read timed out");
+          return resp(404,""); };
+        RouterCore.resetGuardForTest();
+        RouterCore.Result rTP=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tPost);
+        check("T4 timeout after POST is unknown-session",
+            rTP.verdict.equals("unknown-session")&&rTP.detail.contains("مجهولة"));
+        RouterCore.Transport tNone=(m,u,bb,ref,x,jar,sess2)->{ throw new SocketTimeoutException("connect timed out"); };
+        RouterCore.resetGuardForTest();
+        check("T5 timeout before page is unreachable",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tNone).verdict.equals("unreachable"));
+        RouterCore.Transport tPage=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+          if(pp.equals("/"))return resp(200,"<script src='/js/a.js'></script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
+          throw new SocketTimeoutException("script read timed out"); };
+        RouterCore.resetGuardForTest();
+        check("T6 timeout after page, before POST, is unknown-form not unreachable",
+            RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,tPage).verdict.equals("unknown-form"));
+        // fixture reader fails clearly when absent
+        boolean fixtureLoud=false;
+        try{ readFixture("tests/fixtures/does-not-exist.html"); }
+        catch(IllegalStateException e){ fixtureLoud=e.getMessage().contains("FIXTURE MISSING"); }
+        check("D1 fixture missing fails loudly, no skip",fixtureLoud);
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
