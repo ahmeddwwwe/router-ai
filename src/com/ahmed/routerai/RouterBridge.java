@@ -19,6 +19,7 @@ import java.util.List;
 
 /** Thin Android wrapper around RouterCore (the tested production logic). */
 public class RouterBridge {
+    private static final java.util.concurrent.atomic.AtomicBoolean CONNECT_GUARD=new java.util.concurrent.atomic.AtomicBoolean(false);
     private final Context context; private final WebView webView;
     public RouterBridge(Context context, WebView webView) {
         this.context = context.getApplicationContext(); this.webView = webView;
@@ -49,7 +50,13 @@ public class RouterBridge {
         }catch(Exception e){return false;}
     }
     @JavascriptInterface public void connect(final String ip, final String user, final String pass) {
+        if(!CONNECT_GUARD.compareAndSet(false,true)){
+            java.util.List<String> st=new java.util.ArrayList<>(); st.add("في محاولة ربط شغالة بالفعل.");
+            deliver("busy",st,"استنى نتيجتها؛ مش هنبدأ محاولة تانية ولا هنفك ربط الشبكة من تحت المحاولة الشغالة.");
+            return;
+        }
         new Thread(new Runnable(){ @Override public void run(){
+          try{
             ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
             Network wifi=null;
             try{
@@ -59,9 +66,14 @@ public class RouterBridge {
                 }
             }catch(Exception ignored){}
             String gw=gateway();
-            if(wifi==null||gw.isEmpty()||!gw.equals(ip==null?"":ip.trim())){
-                java.util.List<String> st=new java.util.ArrayList<>(); st.add("ما لقيناش شبكة واي فاي بوابتها هي العنوان المطلوب.");
-                deliver("rejected",st,"اتصل بواي فاي البيت واقفل VPN/بيانات الهاتف، واستخدم عنوان البوابة المكتشف. ما بعتنا أي بيانات.");
+            if(wifi==null){
+                java.util.List<String> st=new java.util.ArrayList<>(); st.add("الهاتف مش متصل بواي فاي دلوقتي.");
+                deliver("rejected",st,"فعّل الواي فاي واتصل بشبكة البيت الأول، وبعدين حاول تاني. ما بعتنا أي بيانات.");
+                return;
+            }
+            if(gw.isEmpty()||!gw.equals(ip==null?"":ip.trim())){
+                java.util.List<String> st=new java.util.ArrayList<>(); st.add("بوابة الواي فاي الحالية مش هي العنوان المطلوب.");
+                deliver("rejected",st,"استخدم عنوان البوابة المكتشف من الشبكة الحالية، وتأكد إنك على واي فاي البيت مش شبكة تانية. ما بعتنا أي بيانات.");
                 return;
             }
             boolean bound=false;
@@ -77,6 +89,7 @@ public class RouterBridge {
                 });
                 deliver(r.verdict,r.steps,r.detail);
             } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
+          } finally { CONNECT_GUARD.set(false); }
         }}).start();
     }
     private static String esc(String s){return s==null?"":s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r"," ").replace("<","\\u003c").replace(">","\\u003e");}

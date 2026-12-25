@@ -138,7 +138,7 @@ public final class RouterCore {
         Resp raw(String method, URI uri, byte[] body, URI referer, boolean xhr) throws Exception {
             if(transport!=null){ Resp r=transport.execute(method,uri,body,referer,xhr,jar,this); r.uri=uri; jar.store(r.setCookies,uri); return r; }
             HttpURLConnection c=(HttpURLConnection)uri.toURL().openConnection(Proxy.NO_PROXY);
-            c.setConnectTimeout(timeout(4000)); c.setReadTimeout(timeout(6000));
+            c.setConnectTimeout(timeout(4000)); c.setReadTimeout(timeout(6000)); // bounded by total deadline via timeout()
             c.setInstanceFollowRedirects(false); c.setUseCaches(false);
             c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
             c.setRequestProperty("Accept","text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
@@ -163,7 +163,7 @@ public final class RouterCore {
             InputStream in=r.code>=400?c.getErrorStream():c.getInputStream();
             if(in!=null){
                 ByteArrayOutputStream bos=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n;
-                while((n=in.read(buf))>0){ if(bos.size()+n>1048576){r.truncated=true;break;} bos.write(buf,0,n); }
+                while((n=in.read(buf))>0){ timeout(1); if(bos.size()+n>1048576){r.truncated=true;break;} bos.write(buf,0,n); }
                 in.close(); r.body=decode(bos.toByteArray(),r.contentType);
             }
             c.disconnect(); return r;
@@ -233,6 +233,7 @@ public final class RouterCore {
                 if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
                 return done("unreachable","الراوتر ما ردش في الوقت المحدد. تأكد إنك على واي فاي البيت وقريب منه، واقفل بيانات الهاتف وVPN مؤقتًا.");
             } catch(SecurityException e){
+                if(postSubmitted) return done("unknown-session","الراوتر استلم إرسال الدخول ثم طلب تحويلًا لعنوان خارجي، فما تابعناش التحويل والنتيجة مجهولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
                 return done("rejected","رفضنا خطوة كانت هتخرج بره عنوان الراوتر نفسه، وما بعتنا بيانات دخول لجهة تانية.");
             } catch(Exception e){
                 if(postSubmitted) return done("unknown-session","حصل خطأ بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة.");
@@ -245,7 +246,7 @@ public final class RouterCore {
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.hasPassword();
             String low=after.body.toLowerCase(Locale.ROOT);
-            boolean marker=(safePath(after.uri).contains("start.ghtml")||low.contains("logout")||after.body.contains("تسجيل الخروج")) && (low.contains("dsl")||low.contains("wan")||low.contains("wlan")||safePath(after.uri).contains("start.ghtml"));
+            boolean marker=(low.contains("logout")||after.body.contains("تسجيل الخروج")) && (low.contains("dsl")||low.contains("wan")||low.contains("wlan")); // start.ghtml path alone is not session proof
             if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
             if(!loginAgain && marker) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
@@ -397,24 +398,35 @@ public final class RouterCore {
     static ScriptEvidence analyzeScripts(String raw, Form form){
         ScriptEvidence ev=new ScriptEvidence();
         String s=stripComments(raw==null?"":raw);
+        // All matches: conflicting evidence is ambiguous, never first-match wins.
+        Set<String> endpoints=new LinkedHashSet<>();
         Matcher ep=Pattern.compile("(?i)[\"'`]([^\"'`]*logintoken[^\"'`]*\\.lua(?:\\?[^\"'`]*)?)[\"'`]").matcher(s);
-        if(ep.find())ev.tokenEndpoint=ep.group(1);
-        // Literal assignments for known fields, incl. $(...).val("x") and .value="x".
+        while(ep.find())endpoints.add(ep.group(1));
+        if(endpoints.size()==1)ev.tokenEndpoint=endpoints.iterator().next();
+        // Literal assignments only: selector immediately followed by .val("x")
+        // or .value="x". A .val() getter is not an assignment and is ignored.
         for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","IF_LogOff","_LuQUID_AccessDeviceRadio")){
-            Matcher m=Pattern.compile("(?is)(?:name\\s*=\\s*[\"']"+Pattern.quote(name)+"[\"']|\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)|getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\))[^;]{0,80}?(?:\\.val\\(\\s*|\\.value\\s*=\\s*)[\"']([^\"']*)[\"']").matcher(s);
-            if(m.find())ev.assignments.put(name,m.group(1));
+            Set<String> vals=new LinkedHashSet<>();
+            Matcher m=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)\\s*\\.val\\(\\s*[\"']([^\"']*)[\"']\\s*\\)|(?:getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?"+Pattern.quote(name)+")\\s*\\.value\\s*=\\s*[\"']([^\"']*)[\"'])").matcher(s);
+            while(m.find())vals.add(m.group(1)!=null?m.group(1):m.group(2));
+            if(vals.size()==1)ev.assignments.put(name,vals.iterator().next());
         }
         if(form!=null&&form.has("action"))ev.assignments.remove("action");
-        // FakePasPassword proof.
-        Matcher fake=Pattern.compile("(?is)FakePasPassword[^;]{0,100}?(?:\\.val\\(\\s*|\\.value\\s*=\\s*)([^;]+)").matcher(s);
-        if(fake.find()){
-            String rhs=fake.group(1).trim();
-            if(rhs.matches("[\"']\\s*[\"']"))ev.fakeValue="";
-            else if(rhs.matches("[\"'][*•]+[\"']"))ev.fakeValue=rhs.substring(1,rhs.length()-1);
-            else if(rhs.toLowerCase(Locale.ROOT).contains("sha256"))ev.fakeValue="__HASH__";
-            else if(rhs.toLowerCase(Locale.ROOT).contains("pass"))ev.fakeValue="__PASSWORD__";
+        // FakePasPassword proof: same strict adjacency; collect all, conflict=null.
+        Set<String> fakes=new LinkedHashSet<>();
+        Matcher fake=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?FakePasPassword[\"']\\s*\\)\\s*\\.val\\(\\s*([^)]*?)\\)|(?:getElementById\\(\\s*[\"']FakePasPassword[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?FakePasPassword)\\s*\\.value\\s*=\\s*([^;]+))").matcher(s);
+        while(fake.find()){
+            String rhs=(fake.group(1)!=null?fake.group(1):fake.group(2)).trim();
+            if(rhs.isEmpty())continue; // .val() getter
+            if(rhs.matches("[\"']\\s*[\"']"))fakes.add("");
+            else if(rhs.matches("[\"'][*•]+[\"']"))fakes.add(rhs.substring(1,rhs.length()-1));
+            else if(rhs.toLowerCase(Locale.ROOT).contains("sha256"))fakes.add("__HASH__");
+            else if(rhs.toLowerCase(Locale.ROOT).contains("pass"))fakes.add("__PASSWORD__");
+            else fakes.add("__UNKNOWN__");
         }
-        // Formula proof: sha256(a+b) where operands identify password/token.
+        if(fakes.size()==1&&!fakes.contains("__UNKNOWN__"))ev.fakeValue=fakes.iterator().next();
+        // Formula proof: sha256(a+b) with explicit hex case; conflicts=null.
+        Set<String> formulas=new LinkedHashSet<>(); Formula found=null;
         Matcher sha=Pattern.compile("(?is)sha256\\s*\\(\\s*([^()]+?\\+[^()]+?)\\)\\s*(\\.toUpperCase\\s*\\(\\s*\\))?\\s*(\\.toLowerCase\\s*\\(\\s*\\))?").matcher(s);
         while(sha.find()){
             String[] parts=sha.group(1).split("\\+");
@@ -425,8 +437,10 @@ public final class RouterCore {
             if(!((aPass&&bTok)||(aTok&&bPass)))continue;
             Boolean upper=null;
             if(sha.group(2)!=null)upper=true; else if(sha.group(3)!=null)upper=false;
-            if(upper!=null){ev.formula=new Formula(aTok,upper);break;}
+            if(upper==null){formulas.add("nocase");continue;}
+            Formula f=new Formula(aTok,upper); formulas.add(f.toString()); found=f;
         }
+        if(formulas.size()==1&&found!=null)ev.formula=found;
         return ev;
     }
     static String stripComments(String s){
@@ -437,15 +451,36 @@ public final class RouterCore {
             if(c=='"'||c=='\''||c=='`'){quote=c;out.append(c);i++;continue;}
             if(c=='/'&&i+1<s.length()&&s.charAt(i+1)=='*'){int e=s.indexOf("*/",i+2); i=e<0?s.length():e+2; out.append(' '); continue;}
             if(c=='/'&&i+1<s.length()&&s.charAt(i+1)=='/'){int e=s.indexOf('\n',i+2); i=e<0?s.length():e; continue;}
+            if(c=='/'&&regexAllowed(out)){ // regex literal e.g. /"/g must not open a string
+                int j=i+1; boolean inClass=false,closed=false;
+                while(j<s.length()){char d=s.charAt(j); if(d=='\\'){j+=2;continue;} if(d=='\n')break;
+                    if(d=='[')inClass=true; else if(d==']')inClass=false;
+                    else if(d=='/'&&!inClass){closed=true;break;} j++;}
+                if(closed){int k=j+1; while(k<s.length()&&Character.isLetter(s.charAt(k)))k++;
+                    out.append(s,i,k); i=k; continue;}
+            }
             out.append(c); i++;
         }
         return out.toString();
+    }
+    static boolean regexAllowed(StringBuilder out){
+        for(int i=out.length()-1;i>=0;i--){char c=out.charAt(i); if(Character.isWhitespace(c))continue;
+            if(Character.isLetterOrDigit(c)||c=='_'||c=='$'||c==')'||c==']'||c=='}'){
+                // allow after keywords return/typeof/case etc.
+                int j=i; while(j>=0&&(Character.isLetterOrDigit(out.charAt(j))||out.charAt(j)=='_'||out.charAt(j)=='$'))j--;
+                String w=out.substring(j+1,i+1);
+                return w.equals("return")||w.equals("typeof")||w.equals("case")||w.equals("in")||w.equals("of")||w.equals("new")||w.equals("delete")||w.equals("void")||w.equals("instanceof");
+            }
+            return true; }
+        return true;
     }
     static String parseXmlToken(String body){
         if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.toLowerCase(Locale.ROOT).contains("<!doctype")||body.contains("Frm_Password"))return "";
         try{
             DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
-            f.setNamespaceAware(false); f.setXIncludeAware(false); f.setExpandEntityReferences(false);
+            try{f.setNamespaceAware(false);}catch(Exception ignored){}
+            try{f.setXIncludeAware(false);}catch(Exception ignored){} // some Android parsers reject this; DOCTYPE already rejected above
+            try{f.setExpandEntityReferences(false);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd",false);}catch(Exception ignored){}
