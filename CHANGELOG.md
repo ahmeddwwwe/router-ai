@@ -1,3 +1,8 @@
+## 2.8.3-debug (versionCode 36)
+
+- حكم CVE-2021-21735 من build الفيرموير الكامل: EG1T1..4 متأثر، EG1T10+ مصلَّح، EG1T5..9 فجوة دليل (لا مأمّن ولا متأثر)، وغير المطابق/الناقص غير مثبت؛ كارت واضح في بيانات ما بعد الدخول وقسم `security` في التقرير بالمصدر. مسارات `wizard`/`pppoe`/`psk`/`passphrase`/`GetPassword` في denylist الاستكشاف، والتطبيق لا يطلبها أبدًا.
+- استكشاف ما بعد الدخول: روابط من HTML الخام (frameset مكتوب من script وسكريبت غير مقفول لا يبتلع الصفحة)، meta refresh، `location=`، وscript literals لمسارات، وبذرة Location من POST 302، وعمق 3؛ لكل صفحة `structure` و`linksFound` و`guessNote`، وforms بـ`hasValue`/`hasPasswordField` بلا قيم. نفس السقوف: 20 صفحة/256KB/15 ثانية/GET فقط.
+
 ## 2.8.2-debug (versionCode 35)
 
 - denylist استكشاف ما بعد الدخول بقت مطابقة مقاطع كاملة بحدود `/ _ - .` لا substring: `del` لا تحجب `model`/`device_model`، بينما `del_device` و`delete.html` و`factory-reset` لسه ممنوعة.
