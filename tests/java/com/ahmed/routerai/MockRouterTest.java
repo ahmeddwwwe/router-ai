@@ -892,6 +892,44 @@ public class MockRouterTest {
         RouterCore.Result vSR=vSess.verdict(vScript);
         check("VERDICT logout in script alone is not login-ok",
             !vSR.verdict.equals("login-ok")&&vSR.verdictMarkersJson.equals("[]"));
+        // ---- Gemini review findings, added 2026-12-25 (add-only) ----
+        // 1) A firmware that echoes the RAW password back must be scrubbed,
+        //    not only the sha256 hash.
+        String echoed=RouterCore.afterAttemptDiagnostic(
+            resp(200,"<html><body>Login failed for password hunter2plain - try again</body></html>"),
+            "9f2c8e1b7a4d6c3e5f8091726354a8b9c0d1e2f3a4b5c6d7e8f901a2b3c4d5e6",
+            "hunter2plain","tok-123456789",null);
+        check("SECRET raw password echoed by firmware is scrubbed",
+            !echoed.contains("hunter2plain")&&echoed.contains("[REDACTED]"));
+        // 2) Wi-Fi material keys the CVE leaks are redacted in data previews.
+        String pskPreview=RouterCore.Session.dataPreview("{\"PreSharedKey\":\"wpaSecretValue\",\"SSID\":\"HomeNet\"}","application/json");
+        check("SECRET dataPreview redacts PreSharedKey",
+            !pskPreview.contains("wpaSecretValue"));
+        check("SECRET dataPreview redacts KeyPassphrase and psk",
+            !RouterCore.Session.dataPreview("{\"KeyPassphrase\":\"kpSecretValue\"}","application/json").contains("kpSecretValue")
+            &&!RouterCore.Session.dataPreview("{\"psk\":\"pskSecretValue\"}","application/json").contains("pskSecretValue"));
+        // 3) The native export gate refuses a payload carrying Wi-Fi material.
+        check("SECRET assertNoSecrets refuses psk/passphrase keys",
+            !RouterBridge.assertNoSecrets("{\"psk\":\"abcd1234\"}")
+            &&!RouterBridge.assertNoSecrets("{\"KeyPassphrase\":\"abcd1234\"}")
+            &&!RouterBridge.assertNoSecrets("{\"wlan_pass\":\"abcd1234\"}")
+            &&RouterBridge.assertNoSecrets("{\"psk\":\"<redacted>\"}"));
+        // 3b) The gate must not refuse a legitimate report: the form's own
+        //     field list ("Frm_Password:password") is evidence, not a secret.
+        check("SECRET assertNoSecrets allows field name:type evidence",
+            RouterBridge.assertNoSecrets("{\"fields\":[\"IF_LogOff:hidden\",\"Frm_Username:text\",\"Frm_Password:password\",\"FakePasPassword:password\"]}")
+            &&RouterBridge.assertNoSecrets("{\"fields\":[{\"name\":\"Frm_Password\",\"type\":\"password\"}]}"));
+        // 4) Query-bearing candidates are recorded as evidence (parameter
+        //    names only) and are never fetched.
+        List<String> qReq=new ArrayList<>();
+        RouterCore.Transport qT=(m,u,bb,ref,x,jar,sess2)->{qReq.add(u.getPath());return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session qSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),qT);
+        RouterCore.Resp qRoot=resp(200,"<html><body><a href='/menu_view?type=menuView&tag=7&secret=abc'>Menu</a><a href='/plain'>Plain</a></body></html>");
+        qRoot.uri=new URI("https://192.168.1.1/");
+        String qJson=qSess.explorePostLogin(qRoot,15000L);
+        check("EXPLORE query candidates recorded by name only and never fetched",
+            qJson.contains("\"queryCandidates\":[\"/menu_view?type&tag&secret\"]")
+            &&!qReq.contains("/menu_view")&&!qJson.contains("abc\""));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
