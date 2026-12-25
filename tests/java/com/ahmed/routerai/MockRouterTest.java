@@ -417,8 +417,9 @@ public class MockRouterTest {
         check("A2 rejection message names the allowed set",
             RouterCore.connect("192.168.8.1","a","b",null).detail.contains("192.168.1.1"));
 
-        // D9/R restricted: only password/token/secret fields are redacted;
-        // useful literals like action=login stay readable.
+        // D9/R structural rule with narrow exceptions: any variable/property
+        // literal of 6+ chars is redacted whatever its name, except paths,
+        // the protocol allowlist and numbers; useful literals stay readable.
         check("R1 password field literal redacted",
             !String.join(" ",RouterCore.fixtureSnippets("var Password='hunter2secret';Frm_Password.value=sha256(Password+g_loginToken);"))
                 .contains("hunter2secret"));
@@ -426,8 +427,29 @@ public class MockRouterTest {
             String.join(" ",RouterCore.fixtureSnippets(
                 "function g_loginToken(xml){LoginFormObj.addParameter('action','login');"
                 +"LoginFormObj.addParameter('Password','hunter2secret');}"))
-                .contains("'login'"));
-        check("R3 password param still redacted beside login",
+                .contains("addParameter('action','login')"));
+        check("R3 short var literal redacted whatever the name",
+            !String.join(" ",RouterCore.fixtureSnippets(
+                "var p='hunter2secret';Frm_Password.value=sha256(p+g_loginToken);"))
+                .contains("hunter2secret"));
+        check("R4 lua path literal preserved",
+            String.join(" ",RouterCore.fixtureSnippets(
+                "var path='/function_module/x.lua';function g_loginToken(xml){}"))
+                .contains("/function_module/x.lua"));
+        check("R5 property literal redacted, allowlist and number preserved",
+            !String.join(" ",RouterCore.fixtureSnippets(
+                "obj.x='hunter2secret';obj.method='POST';obj.id='flogin';obj.n='123456';"
+                +"function g_loginToken(xml){}")).contains("hunter2secret")
+            &&String.join(" ",RouterCore.fixtureSnippets(
+                "obj.method='POST';obj.id='flogin';obj.n='123456';function g_loginToken(xml){}"))
+                .contains("'POST'")
+            &&String.join(" ",RouterCore.fixtureSnippets(
+                "obj.method='POST';obj.id='flogin';obj.n='123456';function g_loginToken(xml){}"))
+                .contains("'flogin'")
+            &&String.join(" ",RouterCore.fixtureSnippets(
+                "obj.method='POST';obj.id='flogin';obj.n='123456';function g_loginToken(xml){}"))
+                .contains("'123456'"));
+        check("R6 password param still redacted beside login",
             !String.join(" ",RouterCore.fixtureSnippets(
                 "function g_loginToken(xml){LoginFormObj.addParameter('action','login');"
                 +"LoginFormObj.addParameter('Password','hunter2secret');}"))
