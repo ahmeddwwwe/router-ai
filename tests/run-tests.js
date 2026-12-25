@@ -824,7 +824,8 @@ for (const [name, ok] of [
     fixtureScripts.includes("webSubmitForm") && fixtureScripts.includes("action','login'") &&
     fixtureScripts.includes("logintoken_lua.lua") &&
     fixtureReadme.includes("2026-12-25") && fixtureReadme.includes("ZXHN H168N V3.5") &&
-    fixtureHtml.includes("لا التقاط خام") && fixtureScripts.includes("لا التقاط خام") &&
+    fixtureHtml.includes("التقاط حقيقي") && fixtureScripts.includes("التقاط حقيقي") &&
+    fixtureReadme.includes("التقاط حقيقي من راوتر أحمد") && fixtureReadme.includes("ملغاة كمصدر") &&
     fixtureReadme.includes("G5 مفتوحة")],
   ["D2 classify reclassifies Frm_Password", routerCore.includes("isFrmPasswordExpr") &&
     routerCore.includes('sf.kind="hash"') && routerCore.includes("frmPasswordHashWritten") &&
@@ -890,6 +891,39 @@ scenario("diagnostic", "report strips password/token/hash/cookie/url-query", () 
     rep.attempt.verdict === "unknown-form" && rep.attempt.failedChecks.length === 1 &&
     rep.attempt.fieldNames.includes("Frm_Username") && rep.device.androidSdk === 34 &&
     rep.attempt.steps[0].at !== null || s;
+});
+scenario("diagnostic", "report carries every screen step in order with timings and all five fieldNames", () => {
+  const screen = [
+    "بنحاول نوصل لصفحة الراوتر على 192.168.1.1 …",
+    "الراوتر رد (HTTP 200) — ZXHN H168N V3.5.",
+    "تشخيص آمن: /، HTTP 200، نموذج دخول: POST /، حقول: IF_LogOff:hidden, _LuQUID_AccessDeviceRadio3:radio, Frm_Username:text, Frm_Password:password, FakePasPassword:password.",
+    "أدلة السكريبتات: token endpoint مثبت.",
+    "بنطلب توكن الدخول من الراوتر نفسه …",
+    "رد التوكن: HTTP 200، بنية غير مثبتة."
+  ];
+  const timed = [
+    { at: "2026-12-25T15:00:01Z", stage: "reachability", message: screen[0] },
+    { at: "2026-12-25T15:00:03Z", stage: "extract-token", message: screen[4] }
+  ];
+  const merged = L.mergeDiagnosticSteps(timed, screen);
+  const rep = L.buildDiagnosticReport({ verdict: "unknown-form", detail: "x", steps: merged }, {});
+  return rep.attempt.steps.length === screen.length &&
+    rep.attempt.steps.every((st, i) => st.message === screen[i]) &&
+    rep.attempt.steps[0].at === "2026-12-25T15:00:01Z" &&
+    rep.attempt.steps[4].at === "2026-12-25T15:00:03Z" &&
+    JSON.stringify(rep.attempt.fieldNames) === JSON.stringify(
+      ["IF_LogOff","_LuQUID_AccessDeviceRadio3","Frm_Username","Frm_Password","FakePasPassword"])
+    || JSON.stringify(rep.attempt);
+});
+scenario("diagnostic", "activity ring 500 dropped count and report section has no secrets", () => {
+  let a={entries:[],dropped:0};
+  for(let i=0;i<505;i++) a=L.appendActivity(a,{type:i%2?"control":"screen",label:"زر "+i+" password=hunter2secret",detail:"token=tok12345 cookie=sess99 http://192.168.1.1/login?session=xyz",path:"/login?session=xyz",method:"GET",status:200,durationMs:12,bytes:345});
+  const rep=L.buildDiagnosticReport({verdict:"unknown-form",detail:"x",steps:[]},{activity:a});
+  const str=JSON.stringify(rep);
+  return rep.activityLog.cap===500&&rep.activityLog.count===500&&rep.activityLog.dropped===5&&
+    rep.activityLog.entries[0].label.includes("زر 5")&&rep.activityLog.entries[0].path==="/login"&&
+    rep.activityLog.entries[0].status===200&&!str.includes("hunter2secret")&&!str.includes("tok12345")&&
+    !str.includes("sess99")&&!str.includes("session=xyz")||str.slice(0,500);
 });
 scenario("diagnostic", "report with no attempt is honest", () => {
   const rep = L.buildDiagnosticReport(null, {});
