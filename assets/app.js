@@ -807,6 +807,22 @@ function buildDiagnosticReport(attempt, meta) {
           iframes: num(st.iframes), anchors: num(st.anchors),
           scripts: num(st.scripts), metaRefresh: num(st.metaRefresh) }; })(),
       linksFound: Number.isInteger(x && x.linksFound) ? x.linksFound : 0,
+      scriptSources: (Array.isArray(x && x.scriptSources) ? x.scriptSources : []).slice(0, 50).map(cleanPath),
+      literalCandidates: (Array.isArray(x && x.literalCandidates) ? x.literalCandidates : []).slice(0, 40).map(cleanPath),
+      rejected: (Array.isArray(x && x.rejected) ? x.rejected : []).slice(0, 100).map((r) => ({
+        candidate: cleanPath(r && r.candidate || ""), kind: clean(r && r.kind || ""),
+        reason: clean(r && r.reason || "") })),
+      cmapiErrors: (Array.isArray(x && x.cmapiErrors) ? x.cmapiErrors : []).slice(0, 20).map((e) => ({
+        label: clean(e && e.label || ""), location: clean(e && e.location || "") })),
+      xhrProbe: (() => { const p = (x && x.xhrProbe) || {};
+        return { attempted: p.attempted === true,
+          status: Number.isInteger(p.status) ? p.status : null,
+          bytes: Number.isInteger(p.bytes) ? p.bytes : null,
+          elements: Number.isInteger(p.elements) ? p.elements : null,
+          changed: p.changed === true,
+          ...(p.reason ? { reason: clean(p.reason) } : {}),
+          ...(p.error ? { error: clean(p.error) } : {}) }; })(),
+      whyNothing: clean(x && x.whyNothing || "", 300),
       guessNote: "heuristic-from-labels",
       forms: (Array.isArray(x && x.forms) ? x.forms : []).slice(0, 10).map((f) => ({
         action: cleanPath(f && f.action || ""), method: clean(f && f.method || ""),
