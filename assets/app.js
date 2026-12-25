@@ -653,8 +653,10 @@ function parseSavedState(text) {
    secret-free (recursively), chat/log capped. */
 function redactSecrets(text) {
   return String(text == null ? "" : text)
-    .replace(/(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,})/g, "<redacted>")
-    .replace(/((?:password|passwd|api[-_ ]?key|token|secret|باسورد|كلمة المرور)\s*[:=]\s*)\S+/gi, "$1<redacted>");
+    .replace(/(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})/g, "<redacted>")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
+    .replace(/("(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)"\s*:\s*")[^"]*(")/gi, "$1<redacted>$2")
+    .replace(/((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\s*[:=]\s*)\S+/gi, "$1<redacted>");
 }
 function serializeState(state) {
   const clean = sanitizeState(state);
@@ -666,6 +668,7 @@ function serializeState(state) {
       for (const [k, val] of Object.entries(v)) if (!SECRET_KEY_RE.test(k)) o[k] = strip(val);
       return o;
     }
+    if (typeof v === "string") return redactSecrets(v);
     return v;
   };
   return strip(clean);
@@ -697,8 +700,8 @@ if (typeof module !== "undefined" && module.exports) {
 if (typeof document !== "undefined") {
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
-  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"'`]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[c]));
   const DAY_NAMES = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
   const STORAGE_KEY = "routerai-state-v1";
 
@@ -889,8 +892,8 @@ if (typeof document !== "undefined") {
       ${exceeded.length ? `<div class="card"><h2>تجاوز حد الاستهلاك</h2>
         ${exceeded.map((d) => `<div class="kv"><span>${esc(d.name)} استهلك ${formatGB(d.usedGB)} من حد ${formatGB(d.quotaGB)}
           <span class="badge bad">تجاوز الحد</span></span>
-          <span class="row"><button class="btn small" data-exceed-limit="${d.id}">تخفيض لـ1 ميجا</button>
-          <button class="btn small danger" data-exceed-block="${d.id}">حظر</button></span></div>`).join("")}
+          <span class="row"><button class="btn small" data-exceed-limit="${esc(d.id)}">تخفيض لـ1 ميجا</button>
+          <button class="btn small danger" data-exceed-block="${esc(d.id)}">حظر</button></span></div>`).join("")}
         <p class="muted">اختار إجراء لكل جهاز؛ مفيش حظر تلقائي من غير قرارك.</p></div>` : ""}
       <div class="card">
         <div class="row between"><h2>الباقة</h2>${alertBadge}</div>
@@ -1050,10 +1053,10 @@ if (typeof document !== "undefined") {
           </div></div>` : ""}
       </div>
       <div class="row" style="flex:none">
-        <button class="btn small" data-limit="${d.id}" aria-expanded="${editing}">الحدود</button>
-        <button class="btn small" data-wl-toggle="${d.id}">${inWhitelist ? "إزالة من البيضاء" : "قائمة بيضاء"}</button>
-        ${state.primaryDeviceId !== d.id ? `<button class="btn small" data-primary="${d.id}">جعله الأساسي</button>` : ""}
-        <button class="btn small ${d.status === "blocked" ? "" : "danger"}" data-block="${d.id}">
+        <button class="btn small" data-limit="${esc(d.id)}" aria-expanded="${editing}">الحدود</button>
+        <button class="btn small" data-wl-toggle="${esc(d.id)}">${inWhitelist ? "إزالة من البيضاء" : "قائمة بيضاء"}</button>
+        ${state.primaryDeviceId !== d.id ? `<button class="btn small" data-primary="${esc(d.id)}">جعله الأساسي</button>` : ""}
+        <button class="btn small ${d.status === "blocked" ? "" : "danger"}" data-block="${esc(d.id)}">
           ${d.status === "blocked" ? "سماح" : "حظر"}</button>
       </div>
     </div>`;
@@ -1196,7 +1199,7 @@ if (typeof document !== "undefined") {
             (c) => `<button class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join("")}
         </div>
         <div class="chat" id="chatBox" role="log" aria-live="polite" aria-label="محادثة المساعد">
-          ${state.chat.map((m) => `<div class="msg ${m.role}">${esc(m.text)}</div>`).join("") ||
+          ${state.chat.map((m) => `<div class="msg ${m.role === "bot" ? "bot" : "user"}">${esc(m.text)}</div>`).join("") ||
             `<div class="msg bot">أهلًا بيك. جرّب تقولي: «قلل سرعة ${esc(secondary.name)} لـ5» أو «احظر الجهاز غير معروف» أو اسألني عن الباقة.</div>`}
         </div>
         ${pendingCommand ? `<p class="muted" role="status">مستني ردك على السؤال اللي فات — أو اكتب «الغي» للإلغاء.</p>` : ""}
@@ -1206,7 +1209,7 @@ if (typeof document !== "undefined") {
           <button class="btn primary" id="chatSend">إرسال</button>
           <button class="btn ghost" id="chatClear">مسح المحادثة</button>
         </div>
-        <p class="muted">المحادثة محفوظة محليًا بحد أقصى ${MAX_CHAT} رسالة، ومن غير أي مفاتيح أو كلمات مرور.</p>
+        <p class="muted">المحادثة للجلسة الحالية فقط ومش بتتحفظ ولا بتتصدر؛ ما تكتبش فيها كلمة مرور أو مفتاح.</p>
       </div>`;
     $$("[data-chip]").forEach((b) => b.onclick = () => sendChat(b.dataset.chip));
     $("#chatSend").onclick = () => { const v = $("#chatInput").value; $("#chatInput").value = ""; sendChat(v); };
@@ -1383,7 +1386,7 @@ if (typeof document !== "undefined") {
           <button class="btn primary" id="realConnBtn" aria-describedby="connResult">محاولة ربط حقيقي بالراوتر</button>
         </div>
         <p class="conn-stage" id="connStage" role="status" aria-live="polite">المرحلة: جاهز</p>
-        <p class="conn-result" id="connResult" role="status" aria-live="polite">لسه ما حصلش اتصال. وضع Demo شغال من غير شبكة، والربط الحقيقي اختياري بزر «محاولة ربط حقيقي».</p>
+        <p class="conn-result" id="connResult" role="status" aria-live="polite">لسه ما حصلش اتصال. وضع Demo شغال من غير اتصال بالراوتر، والربط الحقيقي اختياري بزر «محاولة ربط حقيقي».</p>
         <details class="conn-details"><summary>تفاصيل تقنية آمنة</summary><p id="connDetails">مفيش تشخيص لسه. التشخيص بيظهر أسماء الحقول والمسارات بس، من غير كلمة مرور أو توكن أو كوكيز.</p></details>
       </div>
 
@@ -1426,9 +1429,9 @@ if (typeof document !== "undefined") {
             <span class="muted">${s.days.map((d) => DAY_NAMES[d]).join("، ")} — ${fmtMin(s.startMin)} ← ${fmtMin(s.endMin)}${s.endMin < s.startMin ? " (يعبر منتصف الليل)" : ""} — الهدف: ${esc(deviceName(s.target))}</span>
             ${active ? '<span class="badge warn">نشط الآن</span>' : s.enabled ? '<span class="badge info">غير نشط الآن</span>' : '<span class="badge">معطّل</span>'}</span>
             <span class="row">
-              <label class="switch"><input type="checkbox" data-sched="${s.id}" ${s.enabled ? "checked" : ""}
+              <label class="switch"><input type="checkbox" data-sched="${esc(s.id)}" ${s.enabled ? "checked" : ""}
                 aria-label="تفعيل موعد ${esc(s.label)}"><i></i></label>
-              <button class="btn small danger" data-sched-delete="${s.id}"
+              <button class="btn small danger" data-sched-delete="${esc(s.id)}"
                 aria-label="حذف موعد ${esc(s.label)}">حذف</button>
             </span></div>`;
         }).join("") : '<p class="muted">لا مواعيد بعد.</p>'}
@@ -1437,7 +1440,7 @@ if (typeof document !== "undefined") {
         <label for="schedTarget">الجهاز المستهدف</label>
         <select id="schedTarget">
           <option value="all">كل الأجهزة</option>
-          ${state.devices.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}
+          ${state.devices.map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("")}
         </select>
         <fieldset style="border:1px solid var(--border);border-radius:12px;margin-top:12px">
           <legend class="muted">أيام الموعد</legend>
@@ -1670,7 +1673,7 @@ if (typeof document !== "undefined") {
       logAction("حفظ تجريبي لعنوان راوتر " + ip + " من غير اتصال حقيقي");
       await showNoticeDialog("حفظ تجريبي بس — مفيش اتصال حقيقي",
         saveLine + "\n\n" +
-        "ما حصلش تسجيل دخول، وما اتصلناش بالراوتر، لأن دي نسخة Demo من غير صلاحية شبكة.\n" +
+        "ما حصلش تسجيل دخول، وما اتصلناش بالراوتر؛ الزر ده حفظ شكلي بس ومش بيستخدم الشبكة.\n" +
         "كلمة المرور اتمسحت من الخانة، ومش اتحفظت ومش اتبعتت لأي مكان.\n\n" +
         nextStep);
     };
@@ -1782,14 +1785,14 @@ if (typeof document !== "undefined") {
       /* Real JSON export of the sanitized, secret-free state. */
       const payload = JSON.stringify({
         app: "router-ai-demo", exportedAt: new Date().toISOString(),
-        note: "إعدادات تجريبية من غير مفاتيح أو كلمات مرور",
+        note: "إعدادات تجريبية بعد حذف حقول الأسرار وتنقية الأنماط المعروفة؛ راجع الملف قبل مشاركته",
         state: serializeState(state)
       }, null, 2);
       try {
         if (window.RouterNative && RouterNative.saveExport) {
           if (!RouterNative.saveExport(payload)) throw new Error("native export failed");
           logAction("تصدير نسخة احتياطية JSON");
-          toast("اتصدّرت نسخة JSON فعلية في التنزيلات من غير أي أسرار");
+          toast("اتصدّرت نسخة JSON في التنزيلات بعد تنقية الأسرار المعروفة؛ راجعها قبل المشاركة");
           return;
         }
         const blob = new Blob([payload], { type: "application/json" });
@@ -1799,7 +1802,7 @@ if (typeof document !== "undefined") {
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         logAction("تصدير نسخة احتياطية JSON");
-        toast("اتصدّرت نسخة JSON فعلية من غير أي أسرار");
+        toast("اتصدّرت نسخة JSON بعد تنقية الأسرار المعروفة؛ راجعها قبل المشاركة");
       } catch (e) {
         toast("فشل التصدير في المتصفح ده؛ جرّب من متصفح تاني.");
       }
