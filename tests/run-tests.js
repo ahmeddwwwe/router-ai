@@ -582,7 +582,9 @@ const css = fs.readFileSync(path.join(root, "assets", "app.css"), "utf8");
 const js = fs.readFileSync(path.join(root, "assets", "app.js"), "utf8");
 const manifest = fs.readFileSync(path.join(root, "AndroidManifest.xml"), "utf8");
 const mainActivity = fs.readFileSync(path.join(root, "src", "com", "ahmed", "routerai", "MainActivity.java"), "utf8");
-const routerBridge = fs.readFileSync(path.join(root, "src", "com", "ahmed", "routerai", "RouterBridge.java"), "utf8") + fs.readFileSync(path.join(root, "src", "com", "ahmed", "routerai", "RouterCore.java"), "utf8");
+const routerBridgeFile = fs.readFileSync(path.join(root, "src", "com", "ahmed", "routerai", "RouterBridge.java"), "utf8");
+const routerCore = fs.readFileSync(path.join(root, "src", "com", "ahmed", "routerai", "RouterCore.java"), "utf8");
+const routerBridge = routerBridgeFile + routerCore; // legacy combined checks; new checks use correct files
 const netConfig = fs.readFileSync(path.join(root, "res", "xml", "network_security_config.xml"), "utf8");
 
 function cssVars(block) {
@@ -715,7 +717,8 @@ const uiChecks = [
   ["bridge rejects non-private addresses", routerBridge.includes("isPrivateIpv4") &&
     routerBridge.includes("o[0]==192 && o[1]==168") &&
     routerBridge.includes("رفضنا العنوان")],
-  ["bridge never stores credentials", !/SharedPreferences|getSharedPreferences|FileOutputStream/.test(routerBridge)],
+  ["bridge stores only cert pins, never credentials", routerBridge.includes('getSharedPreferences("router-cert-pins"') && !/putString\([^)]*(pass|password|credential)/i.test(routerBridge) && !/FileOutputStream/.test(routerBridge)],
+  ["core https upgrade same host + TOFU pinning", routerBridge.includes("isHttpsUpgrade") && routerBridge.includes("spkiPin") && routerBridge.includes("pin mismatch")],
   ["bridge no config-changing endpoints", !/\/reboot|factory_reset|setValue|apply\.lua/i.test(routerBridge)],
   ["core evidence-driven token formula", routerBridge.includes("analyzeScripts") && routerBridge.includes("parseXmlToken") && routerBridge.includes("Proxy.NO_PROXY")],
   ["core exact-origin redirects", routerBridge.includes("sameOrigin") && routerBridge.includes("hop<6")],
@@ -791,11 +794,18 @@ for(const [name,ok] of [
   ["v35 no send without proof", routerBridge.includes("unknown-form") && routerBridge.includes("ما بعتنا أي بيانات")],
   ["verdict word boundaries", routerBridge.includes("structural>=2")],
   ["fake == not assignment", routerBridge.includes("(?!=)")],
-  ["fetchScripts fail closed >12", routerBridge.includes("count>12")],
+  ["fetchScripts fail closed >12", routerBridge.includes("srcs.size()>12")],
   ["no Date.parse cookie", !routerBridge.includes("Date.parse(")],
   ["export redaction native+js", routerBridge.includes("redactExport") && js.includes("redactSecrets(v)")],
   ["chat session-only text", js.includes("المحادثة للجلسة الحالية فقط")],
   ["no misleading demo network text", !js.includes("من غير صلاحية شبكة")],
+  ["core raw finally closes stream", routerCore.includes("} finally {") && routerCore.includes("in.close()") && routerCore.includes("c.disconnect()")],
+  ["core no testLoopback/if(true)", !routerCore.includes("testLoopback") && !routerCore.includes("if(true)")],
+  ["bridge LinkProperties gateway", routerBridgeFile.includes("getLinkProperties") && routerBridgeFile.includes("isDefaultRoute")],
+  ["bridge redact synced xox+arabic", routerBridgeFile.includes("xox[baprs]") && routerBridgeFile.includes("كلمة المرور")],
+  ["bridge saveExport reason", routerBridgeFile.includes("lastExportError") && js.includes("lastExportError()")],
+  ["demo password crypto not Math.random", js.includes("crypto.getRandomValues") && !/generateDemoPassword[\s\S]{0,400}Math\.random/.test(js)],
+  ["pushChat no save", !/function pushChat[\s\S]{0,200}save\(\);/.test(js)],
 ]) scenario("ui_static", name, () => ok === true || "check failed");
 
 /* ---- Report ---- */
