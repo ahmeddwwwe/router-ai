@@ -185,11 +185,11 @@ public class MockRouterTest {
           if(pp.equals("/go")){wPosted[0]=true;return resp(200,"<html>Logout want unwanted dslx</html>");}
           return resp(200,"<html>Logout want unwanted</html>"); };
         RouterCore.resetGuardForTest(); check("N verdict want is not WAN, form no error unknown",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,w).verdict.equals("unknown-session")&&wPosted[0]);
-        StringBuilder many=new StringBuilder("<html><head>");
-        for(int i=0;i<13;i++)many.append("<script src='/js/s").append(i).append(".js'></script>");
-        many.append("</head><body><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
+        StringBuilder manyLinks=new StringBuilder("<html><head>");
+        for(int i=0;i<13;i++)manyLinks.append("<script src='/js/s").append(i).append(".js'></script>");
+        manyLinks.append("</head><body><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form></body></html>");
         final boolean[] mPosted={false};
-        RouterCore.Transport mt=(m,u,bb,ref,x,jar,sess2)->{ if(u.getPath().equals("/go"))mPosted[0]=true; return resp(200,u.getPath().equals("/")?many.toString():"var x=1;"); };
+        RouterCore.Transport mt=(m,u,bb,ref,x,jar,sess2)->{ if(u.getPath().equals("/go"))mPosted[0]=true; return resp(200,u.getPath().equals("/")?manyLinks.toString():"var x=1;"); };
         RouterCore.resetGuardForTest(); check("N >12 scripts fail closed",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,mt).verdict.equals("unknown-form")&&!mPosted[0]);
         RouterCore.Transport tt=(m,u,bb,ref,x,jar,sess2)->{ if(u.getPath().equals("/go"))mPosted[0]=true;
           if(u.getPath().equals("/"))return resp(200,"<script src='/js/a.js'></script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
@@ -646,6 +646,58 @@ public class MockRouterTest {
             &&String.join(" ",rSess.steps).contains("نص خطأ صريح: موجود")
             &&!String.join(" ",rSess.steps).contains("sessTmp99")
             &&String.join(" ",rSess.steps).contains("V3.5.0_EG1T4_TE"));
+
+        // Post-login exploration + verdict markers (synthetic-shape only).
+        String synth=readFixture("tests/fixtures/post-login-synthetic.html");
+        check("EXPLORE fixture labelled synthetic-shape",synth.contains("synthetic-shape")&&synth.contains("NOT a real capture")
+            &&readFixture("tests/fixtures/README.md").contains("synthetic-shape"));
+        List<String> expReq=new ArrayList<>();
+        RouterCore.Transport expT=(m,u,bb,ref,x,jar,sess2)->{String pp=u.getPath();expReq.add(m+" "+pp);
+          if(pp.equals("/status"))return resp(200,"<html><head><title>Status</title></head><body>Software Version: V3.5.0_EG1T4_TE <table><tr><td>DSL</td></tr><tr><td>WAN</td></tr></table><a href='/deep'>Deep</a></body></html>");
+          if(pp.equals("/menu"))return resp(200,"<html><head><title>Menu</title></head><body>Menu</body></html>");
+          if(pp.equals("/deep"))return resp(200,"<html><body>Deep <a href='/too-deep'>Too</a></body></html>");
+          return resp(404,"");};
+        RouterCore.Session expSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),expT);
+        RouterCore.Resp expRoot=resp(200,synth); expRoot.uri=new URI("https://192.168.1.1/");
+        String expJson=expSess.explorePostLogin(expRoot,8000L);
+        check("EXPLORE GET-only same-origin no-query dangerous skipped firmware labelled",
+            expReq.stream().allMatch(x->x.startsWith("GET "))
+            &&!expReq.toString().contains("reboot")&&!expReq.toString().contains("reset")
+            &&expJson.contains("\"firmware\":\"V3.5.0_EG1T4_TE\"")
+            &&expJson.contains("\"firmwareSource\":\"/status\"")
+            &&expJson.contains("خارج الأصل")&&expJson.contains("فيه query")
+            &&expJson.contains("مسار ممنوع: reboot")&&expJson.contains("مسار ممنوع: reset")
+            &&expJson.contains("\"tables\":1")&&expJson.contains("\"rows\":2")
+            &&expJson.contains("\"title\":\"Status\"")&&!expReq.toString().contains("too-deep"));
+        // cap 12
+        StringBuilder expManyLinks=new StringBuilder("<html><body>"); for(int i=0;i<20;i++)expManyLinks.append("<a href='/p").append(i).append("'>x</a>"); expManyLinks.append("</body></html>");
+        List<String> capReq=new ArrayList<>();
+        RouterCore.Transport capT2=(m,u,bb,ref,x,jar,sess2)->{capReq.add(u.getPath());return resp(200,"<html><body>ok</body></html>");};
+        RouterCore.Session capSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
+        RouterCore.Resp capRoot=resp(200,expManyLinks.toString()); capRoot.uri=new URI("https://192.168.1.1/");
+        String capJson=capSess.explorePostLogin(capRoot,8000L);
+        check("EXPLORE cap 12 pages",capJson.contains("\"pagesFetched\":12")&&capReq.size()<=11&&capJson.contains("سقف 12 صفحة"));
+        // budget
+        RouterCore.Session budSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
+        int beforeBud=capReq.size();
+        String budJson=budSess.explorePostLogin(expRoot,0L);
+        check("EXPLORE budget stops",budJson.contains("وقفنا عند حد الميزانية")&&capReq.size()==beforeBud);
+        check("FIRMWARE pattern + labelled evidence",
+            RouterCore.Session.firmwareEvidence("<p>Firmware Version V3.5.0_EG1T10_ETS</p>")[0].equals("V3.5.0_EG1T10_ETS")
+            &&RouterCore.Session.firmwareEvidence("<p>build V3.5.0_EG1T4_TE here</p>")[0].equals("V3.5.0_EG1T4_TE")
+            &&RouterCore.Session.firmwareEvidence("<p>nothing</p>")[0].isEmpty());
+        // verdict markers: IF_LogOff session, logout in script alone not ok
+        RouterCore.Session vSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),null);
+        RouterCore.Resp vOk=resp(200,"<html><body><input type='hidden' name='IF_LogOff' value='secretvalue99'></body></html>"); vOk.uri=new URI("https://192.168.1.1/");
+        RouterCore.Result vR=vSess.verdict(vOk);
+        check("VERDICT IF_LogOff marker login-ok with type/location/sample sanitised",
+            vR.verdict.equals("login-ok")&&vR.verdictMarkersJson.contains("\"type\":\"IF_LogOff\"")
+            &&vR.verdictMarkersJson.contains("\"location\":\"hidden-input\"")
+            &&!vR.verdictMarkersJson.contains("secretvalue99"));
+        RouterCore.Resp vScript=resp(200,"<html><head><script>var x='logout DSL WAN';</script></head><body>Hello</body></html>"); vScript.uri=new URI("https://192.168.1.1/");
+        RouterCore.Result vSR=vSess.verdict(vScript);
+        check("VERDICT logout in script alone is not login-ok",
+            !vSR.verdict.equals("login-ok")&&vSR.verdictMarkersJson.equals("[]"));
         System.out.println("MockRouterTest: "+passed+" passed, "+failed+" failed");
         if(failed>0)System.out.println(failures);
         System.exit(failed>0?1:0);
