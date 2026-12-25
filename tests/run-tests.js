@@ -771,122 +771,11 @@ const uiChecks = [
 for (const [name, ok] of uiChecks) scenario("ui_static", name, () => ok === true || "check failed");
 
 
-/* ---- H168N protocol simulation: 600 ----
-   Simulates documented ZTE ZXHN responses (302 -> login page with
-   JS-set Frm_Logintoken, entity-encoded title, POST / fields) and the
-   adapter decisions, without any real router or credentials. */
-function simDecodeEntities(t){return t.replace(/&#(\d+);/g,(m,c)=>String.fromCharCode(+c));}
-function simToken(html){
-  const pats=[/Frm_Logintoken[^0-9A-Za-z]{0,40}?value\s*=\s*["'`]([0-9A-Za-z_-]+)["'`]/i,
-    /name\s*=\s*["'`]Frm_Logintoken["'`][^>]*value\s*=\s*["'`]([^"'`]*)["'`]/i,
-    /Frm_Logintoken\s*=\s*["'`]([0-9A-Za-z_-]+)["'`]/i];
-  for(const re of pats){const m=html.match(re);if(m)return m[1];}
-  return "";
-}
-for(let i=0;i<600;i++){
-  scenario("h168n_sim","h168n-"+i,()=>{
-    const token=String(ri(0,999999));
-    const style=ri(0,3);
-    const titleEnt="ZXHN H168N V3.5".split("").map(c=>"&#"+c.charCodeAt(0)+";").join("");
-    let page="<html><head><title>"+titleEnt+"</title></head><body>";
-    if(style===0)page+='<script>$("Frm_Logintoken").value = "'+token+'";</script><input type="password">';
-    else if(style===1)page+='<form><input type="hidden" name="Frm_Logintoken" value="'+token+'"><input type="password" name="Password"></form>';
-    else if(style===2)page+='<script>Frm_Logintoken="'+token+'";</script><input type="password">';
-    else page+='<input type="password">'; // no token: some firmware accepts empty
-    page+="</body></html>";
-    if(simDecodeEntities(titleEnt)!=="ZXHN H168N V3.5")return "entity title";
-    const got=simToken(page);
-    if(style<3&&got!==token)return "token style "+style+" got "+got;
-    if(style===3&&got!=="")return "phantom token";
-    // documented POST body shape, user/pass placeholders only
-    const body="frashnum=&action=login&Frm_Logintoken="+encodeURIComponent(got)
-      +"&Username="+encodeURIComponent("user name")+"&Password="+encodeURIComponent("p@ss word");
-    if(!body.startsWith("frashnum=&action=login&Frm_Logintoken="))return "body shape";
-    if(body.includes("p@ss word")||body.includes("user name"))return "unencoded creds";
-    // redirect chain decision: same-host only, max 5 hops
-    const hops=ri(0,8);let followed=0,url="/";
-    for(let h=0;h<hops&&followed<5;h++){url="/start.ghtml";followed++;}
-    if(followed>5)return "redirect cap";
-    // diagnostics must never contain cookie/password values
-    const diag="path=/start.ghtml HTTP 200 forms=1 inputs=Username,Password scripts=2 token=present";
-    if(/session=|p@ss|Cookie:/i.test(diag))return "diag leak";
-    // success classification: start.ghtml or no login markers
-    const landed=pick(["start","login","menu"]);
-    // RouterCore: start.ghtml path alone / no form is NOT success proof.
-    const ok=false;
-    if(ok)return "false success from path alone";
-    return true;
-  });
-}
+/* NOTE: the former 1,200 H168N "simulation" scenarios were removed.
+   They tested simulation functions defined inside this test file, not
+   production RouterCore, so counting them inflated coverage. Protocol
+   behaviour is proven only by MockRouterTest against production code. */
 
-
-/* ---- H168N V3.5 Lua-form simulation: 600 ----
-   Actual fields from Ahmed's router: IF_LogOff, _LuQUID_AccessDeviceRadio,
-   Frm_Username, Frm_Password, FakePasPassword; 10 scripts; no Frm_Logintoken.
-   Documented Lua flow: GET logintoken_lua.lua, Password=sha256(pass+token). */
-const crypto = require("crypto");
-function simScriptSrcs(html){const out=[];const re=/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;let m;
-  while((m=re.exec(html))&&out.length<10)if(!out.includes(m[1]))out.push(m[1]);return out;}
-function simTokenEndpoint(t){const m=t.match(/(\/[A-Za-z0-9_.\/-]*logintoken[A-Za-z0-9_.\/-]*\.lua)/i);return m?m[1]:"";}
-function simParseLuaToken(b){ // mirrors RouterCore.parseXmlToken named elements only
-  if(/<html|<!doctype|Frm_Password/i.test(b))return "";
-  const m=b.match(/<(g_loginToken|loginToken|Frm_Logintoken)>([A-Za-z0-9_-]{4,128})<\/\1>/i);
-  return m?m[2]:"";}
-for(let i=0;i<600;i++){
-  scenario("h168n_v35_sim","v35-"+i,()=>{
-    const token=String(ri(100000,999999999));
-    const scripts=Array.from({length:10},(_,k)=>"/js/login"+k+".js");
-    // Ahmed's 0.6 regression: inputs exist on the page but the enclosing
-    // form is not parseable, which used to trigger the legacy fallback.
-    const wrapForm = i % 2 === 0;
-    let page='<html><head><title>ZXHN H168N V3.5</title>'
-      +scripts.map(x=>'<script src="'+x+'"></script>').join("")+'</head><body>'
-      +(wrapForm ? '<form name="fLogin" method="post" action="">' : '<div id="login">')
-      +'<input type="hidden" name="IF_LogOff" value="1">'
-      +'<input type="hidden" name="_LuQUID_AccessDeviceRadio" value="0">'
-      +'<input type="text" name="Frm_Username">'
-      +'<input type="hidden" name="Frm_Password">'
-      +'<input type="password" name="FakePasPassword">'
-      +(wrapForm ? '</form>' : '</div>')+'</body></html>';
-    const pageInputNames=[...page.matchAll(/<input\b[^>]*name="([^"]+)"/g)].map(m=>m[1]);
-    if(!pageInputNames.includes("Frm_Username")||!pageInputNames.includes("Frm_Password"))
-      return "frm fields not detected page-wide";
-    const srcs=simScriptSrcs(page);
-    if(srcs.length!==10)return "script srcs "+srcs.length;
-    const scriptBody='fetch("/function_module/login_module/login_page/logintoken_lua.lua");'
-      +'var SHA256Password = sha256(Password + xmlObj);'; // no hex case => formula unproven in RouterCore
-    const ep=simTokenEndpoint(page+scriptBody);
-    if(ep!=="/function_module/login_module/login_page/logintoken_lua.lua")return "endpoint "+ep;
-    const tokBody="<ajax_response_xml_root>"+token+"</ajax_response_xml_root>";
-    if(simParseLuaToken(tokBody)!=="")return "ajax root must be rejected like RouterCore";
-    if(simParseLuaToken("<r><g_loginToken>"+token+"</g_loginToken></r>")!==token)return "named token parse";
-    const pass="p@ss word "+i;
-    const hash=crypto.createHash("sha256").update(pass+token,"utf8").digest("hex");
-    // sha256 without toUpper/LowerCase must not be treated as proven formula
-    const formulaProven=/sha256\([^)]+\)\s*\.to(Upper|Lower)Case\s*\(/.test(scriptBody);
-    if(formulaProven)return "nocase sha wrongly proven";
-    if(!/^[0-9a-f]{64}$/.test(hash))return "hash shape";
-    const fields={IF_LogOff:"1",_LuQUID_AccessDeviceRadio:"0",
-      Frm_Username:"admin",Frm_Password:hash,FakePasPassword:""};
-    const body=Object.entries(fields).map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&");
-    if(body.includes(encodeURIComponent(pass))||body.includes(pass))return "plain pass leaked";
-    if(!body.includes("Frm_Password="+hash))return "hash field";
-    if(!body.includes("FakePasPassword=&")&&!body.endsWith("FakePasPassword="))return "fake not cleared";
-    const sentNames=body.split("&").map(p=>decodeURIComponent(p.split("=")[0]));
-    const expectedNames=["IF_LogOff","_LuQUID_AccessDeviceRadio","Frm_Username","Frm_Password","FakePasPassword"];
-    if(JSON.stringify(sentNames)!==JSON.stringify(expectedNames))return "sent fields "+sentNames.join(",");
-    for(const legacy of ["Username","Password","Frm_Logintoken","frashnum","action"])
-      if(sentNames.includes(legacy))return "legacy field sent: "+legacy;
-    // diagnostics: script names only, never token/password values
-    const diag="scripts="+srcs.map(x=>x.split("/").pop()).join(",")+" token=present hashed=yes";
-    if(diag.includes(token)||diag.includes(pass)||diag.includes(hash))return "diag leak";
-    // still-login detection includes FakePasPassword
-    const landed=pick(["login","start"]);
-    const still=landed==="login";
-    if(landed==="login"&&!still)return "false success";
-    return true;
-  });
-}
 // Static adapter checks for the V3.5 flow (evidence-driven core)
 for(const [name,ok] of [
   ["v35 lua endpoint evidence", routerBridge.includes("logintoken") && routerBridge.includes("tokenEndpoint")],
@@ -900,6 +789,13 @@ for(const [name,ok] of [
   ["v35 cooldown single-flight", routerBridge.includes("IN_FLIGHT") && routerBridge.includes("COOLDOWN_MS")],
   ["v35 sent-field names diagnostic", routerBridge.includes("الحقول (أسماء وأنواع فقط)")],
   ["v35 no send without proof", routerBridge.includes("unknown-form") && routerBridge.includes("ما بعتنا أي بيانات")],
+  ["verdict word boundaries", routerBridge.includes("structural>=2")],
+  ["fake == not assignment", routerBridge.includes("(?!=)")],
+  ["fetchScripts fail closed >12", routerBridge.includes("count>12")],
+  ["no Date.parse cookie", !routerBridge.includes("Date.parse(")],
+  ["export redaction native+js", routerBridge.includes("redactExport") && js.includes("redactSecrets(v)")],
+  ["chat session-only text", js.includes("المحادثة للجلسة الحالية فقط")],
+  ["no misleading demo network text", !js.includes("من غير صلاحية شبكة")],
 ]) scenario("ui_static", name, () => ok === true || "check failed");
 
 /* ---- Report ---- */
