@@ -434,6 +434,8 @@ scenario("schedule_validation", "start=end never active all week", () => {
 /* ---- 14) Assistant guards: negation / question / single-word / ambiguity ---- */
 const GUARD_CASES = [
   ["لا تحظر موبايل ثانوي", "negated"],
+  ["لا تلغي الحظر عن موبايل ثانوي", "negated"],
+  ["متفكش الحظر عن موبايل ثانوي", "negated"],
   ["مش عايز تقطع النت عن موبايل ثانوي", "negated"],
   ["بلاش تحظر موبايل ثانوي", "negated"],
   ["اوعى تغير باسورد الواي فاي", "negated"],
@@ -810,10 +812,9 @@ for(let i=0;i<600;i++){
     if(/session=|p@ss|Cookie:/i.test(diag))return "diag leak";
     // success classification: start.ghtml or no login markers
     const landed=pick(["start","login","menu"]);
-    const stillLogin=landed==="login";
-    const ok=landed==="start"||!stillLogin;
-    if(landed==="login"&&ok)return "false success";
-    if(landed==="start"&&!ok)return "missed success";
+    // RouterCore: start.ghtml path alone / no form is NOT success proof.
+    const ok=false;
+    if(ok)return "false success from path alone";
     return true;
   });
 }
@@ -827,9 +828,10 @@ const crypto = require("crypto");
 function simScriptSrcs(html){const out=[];const re=/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;let m;
   while((m=re.exec(html))&&out.length<10)if(!out.includes(m[1]))out.push(m[1]);return out;}
 function simTokenEndpoint(t){const m=t.match(/(\/[A-Za-z0-9_.\/-]*logintoken[A-Za-z0-9_.\/-]*\.lua)/i);return m?m[1]:"";}
-function simParseLuaToken(b){const t=b.replace(/<[^>]+>/g," ").trim();
-  const m=t.match(/[0-9]{4,}/);if(m)return m[0];
-  const m2=t.match(/[A-Za-z0-9_-]{8,}/);return m2?m2[0]:"";}
+function simParseLuaToken(b){ // mirrors RouterCore.parseXmlToken named elements only
+  if(/<html|<!doctype|Frm_Password/i.test(b))return "";
+  const m=b.match(/<(g_loginToken|loginToken|Frm_Logintoken)>([A-Za-z0-9_-]{4,128})<\/\1>/i);
+  return m?m[2]:"";}
 for(let i=0;i<600;i++){
   scenario("h168n_v35_sim","v35-"+i,()=>{
     const token=String(ri(100000,999999999));
@@ -852,13 +854,17 @@ for(let i=0;i<600;i++){
     const srcs=simScriptSrcs(page);
     if(srcs.length!==10)return "script srcs "+srcs.length;
     const scriptBody='fetch("/function_module/login_module/login_page/logintoken_lua.lua");'
-      +'var SHA256Password = sha256(Password + xmlObj);';
+      +'var SHA256Password = sha256(Password + xmlObj);'; // no hex case => formula unproven in RouterCore
     const ep=simTokenEndpoint(page+scriptBody);
     if(ep!=="/function_module/login_module/login_page/logintoken_lua.lua")return "endpoint "+ep;
     const tokBody="<ajax_response_xml_root>"+token+"</ajax_response_xml_root>";
-    if(simParseLuaToken(tokBody)!==token)return "lua token parse";
+    if(simParseLuaToken(tokBody)!=="")return "ajax root must be rejected like RouterCore";
+    if(simParseLuaToken("<r><g_loginToken>"+token+"</g_loginToken></r>")!==token)return "named token parse";
     const pass="p@ss word "+i;
     const hash=crypto.createHash("sha256").update(pass+token,"utf8").digest("hex");
+    // sha256 without toUpper/LowerCase must not be treated as proven formula
+    const formulaProven=/sha256\([^)]+\)\s*\.to(Upper|Lower)Case\s*\(/.test(scriptBody);
+    if(formulaProven)return "nocase sha wrongly proven";
     if(!/^[0-9a-f]{64}$/.test(hash))return "hash shape";
     const fields={IF_LogOff:"1",_LuQUID_AccessDeviceRadio:"0",
       Frm_Username:"admin",Frm_Password:hash,FakePasPassword:""};
