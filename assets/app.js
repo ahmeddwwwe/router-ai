@@ -799,9 +799,18 @@ function buildDiagnosticReport(attempt, meta) {
     checkedPaths: (Array.isArray(pl.checkedPaths) ? pl.checkedPaths : []).slice(0, 200).map(cleanPath),
     queryCandidates: (Array.isArray(pl.queryCandidates) ? pl.queryCandidates : []).slice(0, 40).map((q) => clean(String(q == null ? "" : q), 120)),
     probes: (() => { const pr = (pl.probes) || {};
+      // Firmware field blocks can carry WPA keys, PSKs or admin credentials.
+      // Java already skips secret-shaped names; the report does not trust that
+      // and drops them again here, on the name and on the value shape.
+      const SECRET_NAME = /pass|passwd|psk|secret|token|key|wpa|pin|credential|auth/i;
       const cleanFields2 = (f) => { const out = {};
         if (!f || typeof f !== "object") return out;
-        Object.keys(f).slice(0, 20).forEach((k) => { out[clean(k, 40)] = clean(String(f[k] == null ? "" : f[k]), 40); });
+        Object.keys(f).slice(0, 40).forEach((k) => {
+          if (SECRET_NAME.test(String(k))) return;
+          const v = clean(String(f[k] == null ? "" : f[k]), 40);
+          if (!v || v !== String(f[k] == null ? "" : f[k]).slice(0, 40)) return;
+          out[clean(k, 40)] = v;
+        });
         return out; };
       const chain = (c) => { const o = (c || {});
         return { attempted: o.attempted === true, found: o.found === true,

@@ -68,6 +68,8 @@ else
 fi
 [ -f tests/user-advanced-test.js ] || die "tests/user-advanced-test.js not found; refusing to build untested"
 node tests/user-advanced-test.js >>"$TEST_LOG" 2>&1 || die "advanced user test failed"
+[ -f tests/report-wiring-test.js ] || die "tests/report-wiring-test.js not found; refusing to build untested"
+node tests/report-wiring-test.js >>"$TEST_LOG" 2>&1 || die "diagnostic report wiring test failed"
 if [ -f tests/run-java-tests.sh ]; then
   bash tests/run-java-tests.sh >>"$TEST_LOG" 2>&1 || die "java mock-router test failed"
 fi
