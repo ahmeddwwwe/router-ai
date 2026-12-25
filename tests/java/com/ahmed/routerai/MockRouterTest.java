@@ -417,9 +417,20 @@ public class MockRouterTest {
         check("A2 rejection message names the allowed set",
             RouterCore.connect("192.168.8.1","a","b",null).detail.contains("192.168.1.1"));
 
-        // D9/R: structural redaction, whatever the variable is called
-        check("R1 short var literal redacted",
-            !String.join(" ",RouterCore.fixtureSnippets("var p='hunter2secret';Frm_Password.value=sha256(p+g_loginToken);"))
+        // D9/R restricted: only password/token/secret fields are redacted;
+        // useful literals like action=login stay readable.
+        check("R1 password field literal redacted",
+            !String.join(" ",RouterCore.fixtureSnippets("var Password='hunter2secret';Frm_Password.value=sha256(Password+g_loginToken);"))
+                .contains("hunter2secret"));
+        check("R2 action login literal preserved",
+            String.join(" ",RouterCore.fixtureSnippets(
+                "function g_loginToken(xml){LoginFormObj.addParameter('action','login');"
+                +"LoginFormObj.addParameter('Password','hunter2secret');}"))
+                .contains("'login'"));
+        check("R3 password param still redacted beside login",
+            !String.join(" ",RouterCore.fixtureSnippets(
+                "function g_loginToken(xml){LoginFormObj.addParameter('action','login');"
+                +"LoginFormObj.addParameter('Password','hunter2secret');}"))
                 .contains("hunter2secret"));
 
         // D6/C: TLS pinning fails closed without a store (last: restores store)
