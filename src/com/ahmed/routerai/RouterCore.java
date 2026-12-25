@@ -71,6 +71,13 @@ public final class RouterCore {
     public static boolean isAllowedGateway(String host){
         return host!=null && isPrivateIpv4(host.trim()) && CLEARTEXT_GATEWAYS.contains(host.trim());
     }
+    static final java.util.ArrayDeque<String> ROUTER_ACTIVITY=new java.util.ArrayDeque<>();
+    static synchronized void recordRouterActivity(String method,URI uri,int status,long durationMs,long bytes){
+        String path=uri==null?"/":(uri.getPath()==null||uri.getPath().isEmpty()?"/":uri.getPath());
+        String e="{\"at\":\""+java.time.Instant.now()+"\",\"type\":\"router\",\"label\":\""+method+" "+path+"\",\"detail\":\"تفاعل مع الراوتر\",\"path\":\""+path+"\",\"method\":\""+method+"\",\"status\":"+status+",\"durationMs\":"+durationMs+",\"bytes\":"+bytes+"}";
+        ROUTER_ACTIVITY.addLast(e); while(ROUTER_ACTIVITY.size()>500)ROUTER_ACTIVITY.removeFirst();
+    }
+    static synchronized java.util.List<String> routerActivityJson(){return new java.util.ArrayList<>(ROUTER_ACTIVITY);}
     public static Result connect(String ip, String user, String pass, Listener listener) {
         String host = ip == null ? "" : ip.trim();
         if(isPrivateIpv4(host)&&!isAllowedGateway(host)){
@@ -95,14 +102,14 @@ public final class RouterCore {
         String host=ip==null?"":ip.trim();
         List<String> steps=new ArrayList<>();
         if(!isPrivateIpv4(host)||!isAllowedGateway(host))
-            return captureJson(host,"","rejected",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),"");
+            return captureJson(host,"","rejected",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),"","null");
         try{ return captureTo(new URI("http://"+host+"/"),listener,null); }
-        catch(Exception e){ steps.add("تعذر بدء الالتقاط."); return captureJson(host,"","error",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),""); }
+        catch(Exception e){ steps.add("تعذر بدء الالتقاط."); return captureJson(host,"","error",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),"","null"); }
     }
     static String captureTo(URI base, Listener listener, Transport transport) {
         List<String> steps=new ArrayList<>();
         Session s=new Session(base,"","",listener,steps,transport);
-        String firmware="",status="error",tokenStruct="",htmlSan="";
+        String firmware="",status="error",tokenStruct="",htmlSan="",tokenRequest="null";
         List<String> fields=new ArrayList<>(),snips=new ArrayList<>();
         try{
             s.stage("capture","التقاط يدوي مرة واحدة: قراءة بس، من غير كلمة مرور ومن غير إرسال دخول.");
@@ -113,9 +120,14 @@ public final class RouterCore {
             if(form!=null) for(Field f:form.fields) fields.add(f.name+":"+f.type);
             htmlSan=sanitizeCaptureHtml(page.body);
             String scripts=s.fetchScripts(page);
+            String build=firmwareBuild(page.body+"\n"+(scripts==null?"":scripts));
+            if(!build.isEmpty()){firmware=build;steps.add("إصدار الفيرموير الكامل: "+build+".");}
+            else steps.add("إصدار الفيرموير الكامل غير ظاهر في الصفحة أو السكريبتات.");
             snips=fixtureSnippets(s.inlineScripts);
             if(scripts!=null){
                 ScriptEvidence ev=analyzeScripts(scripts,form);
+                String fwBuild=firmwareBuild(page.body+"\n"+scripts);
+                steps.add(fwBuild.isEmpty()?"إصدار الفيرموير الكامل غير ظاهر في الصفحة أو السكريبتات.":"إصدار الفيرموير الكامل: "+fwBuild+".");
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(ev.tokenEndpoint!=null){
                     URI tokUri=resolveAgainst(page.uri,ev.tokenEndpoint);
@@ -125,12 +137,58 @@ public final class RouterCore {
                         Matcher tm=Pattern.compile("<([A-Za-z_][\\w.-]*)[ >]").matcher(tok.body==null?"":tok.body);
                         while(tm.find()&&tags.size()<20) if(!tags.contains(tm.group(1))) tags.add(tm.group(1));
                         tokenStruct="HTTP "+tok.code+" elements="+String.join(",",tags)+" value=<redacted>";
+                        tokenRequest=tokenRequestJson(tok);
                         steps.add("رد التوكن: "+tokenStruct+".");
                     }
                 }
             }
         }catch(Exception e){ steps.add("وقف الالتقاط: "+e.getClass().getSimpleName()+". ما اتبعتش أي بيانات دخول."); }
-        return captureJson(base.getHost(),firmware,status,steps,fields,tokenStruct,snips,htmlSan);
+        return captureJson(base.getHost(),firmware,status,steps,fields,tokenStruct,snips,htmlSan,tokenRequest);
+    }
+
+    /** Token-response shape for capture: status/type/size/final path only,
+     * cookie NAMES only, and a redacted body preview. Long token-like runs
+     * (16+ of A-Za-z0-9+/=_-) become [REDACTED-LEN:n]; element text and a
+     * bare-text body (the token itself on this firmware) are redacted at
+     * any length, so a short token cannot leak either. Preview is the
+     * first 200 chars of the redacted body; whole detail capped at 4KB. */
+    static String sanitizeTokenBodyPreview(String body){
+        if(body==null)return "";
+        String t=body.trim();
+        if(!t.contains("<")&&!t.isEmpty()) return "[REDACTED-LEN:"+t.length()+"]";
+        StringBuffer sb=new StringBuffer();
+        Matcher m=Pattern.compile(">([^<]+)<").matcher(body);
+        while(m.find()){
+            String txt=m.group(1);
+            String rep=txt.trim().isEmpty()?m.group(0):">[REDACTED-LEN:"+txt.trim().length()+"]<";
+            m.appendReplacement(sb,Matcher.quoteReplacement(rep));
+        }
+        m.appendTail(sb);
+        String out=sb.toString();
+        Matcher lm=Pattern.compile("[A-Za-z0-9+/=_-]{16,}").matcher(out);
+        StringBuffer lb=new StringBuffer();
+        while(lm.find()) lm.appendReplacement(lb,Matcher.quoteReplacement("[REDACTED-LEN:"+lm.group(0).length()+"]"));
+        lm.appendTail(lb);
+        out=lb.toString();
+        return out.length()>200?out.substring(0,200):out;
+    }
+    static String tokenRequestJson(Resp tok){
+        List<String> names=new ArrayList<>();
+        for(String h:tok.setCookies){
+            int eq=h.indexOf('='); String n=(eq>0?h.substring(0,eq):h).trim();
+            if(!n.isEmpty()&&!names.contains(n))names.add(n);
+        }
+        StringBuilder b=new StringBuilder();
+        b.append("{\"status\":").append(tok.code);
+        b.append(",\"contentType\":\"").append(jsonEsc(tok.contentType==null?"":tok.contentType)).append("\"");
+        b.append(",\"bytes\":").append(tok.body==null?0:tok.body.getBytes(StandardCharsets.UTF_8).length);
+        b.append(",\"finalPath\":\"").append(jsonEsc(tok.uri==null?"":safePath(tok.uri))).append("\"");
+        b.append(",\"truncated\":").append(tok.truncated);
+        b.append(",\"cookieNames\":[");
+        for(int i=0;i<names.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(names.get(i))).append('"');}
+        b.append("],\"bodyPreview\":\"").append(jsonEsc(sanitizeTokenBodyPreview(tok.body))).append("\"}");
+        String out=b.toString();
+        return out.length()>4096?out.substring(0,4096):out;
     }
     static String sanitizeCaptureHtml(String html){
         if(html==null)return "";
@@ -143,7 +201,7 @@ public final class RouterCore {
         return s.length()>60000?s.substring(0,60000):s;
     }
     static String jsonEsc(String s){return s==null?"":s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","");}
-    static String captureJson(String host,String fw,String status,List<String> steps,List<String> fields,String token,List<String> snips,String html){
+    static String captureJson(String host,String fw,String status,List<String> steps,List<String> fields,String token,List<String> snips,String html,String tokenRequest){
         StringBuilder b=new StringBuilder();
         b.append("{\"capture\":\"manual-one-time\",\"date\":\"").append(java.time.Instant.now()).append("\"");
         b.append(",\"host\":\"").append(jsonEsc(host)).append("\",\"firmware\":\"").append(jsonEsc(fw)).append("\"");
@@ -151,6 +209,7 @@ public final class RouterCore {
         b.append(",\"fields\":["); for(int i=0;i<fields.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(fields.get(i))).append('"');} b.append(']');
         b.append(",\"steps\":["); for(int i=0;i<steps.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(steps.get(i))).append('"');} b.append(']');
         b.append(",\"scriptSnippets\":["); for(int i=0;i<snips.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(snips.get(i))).append('"');} b.append(']');
+        b.append(",\"tokenRequest\":").append(tokenRequest==null?"null":tokenRequest);
         b.append(",\"htmlSanitized\":\"").append(jsonEsc(html)).append("\"}");
         return b.toString();
     }
@@ -278,7 +337,9 @@ public final class RouterCore {
             }
         }
         Resp request(String method, URI uri, byte[] body, URI referer, boolean xhr) throws Exception {
-            Resp r=raw(method,uri,body,referer,xhr);
+            long _t0=System.nanoTime(); Resp r;
+            try{r=raw(method,uri,body,referer,xhr);}catch(Exception e){recordRouterActivity(method,uri,0,(System.nanoTime()-_t0)/1000000L,0);throw e;}
+            recordRouterActivity(method,uri,r.code,(System.nanoTime()-_t0)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
             for(int hop=0;hop<6;hop++){
                 if(!(r.code==301||r.code==302||r.code==303||r.code==307||r.code==308)) return r;
                 if(r.location==null||r.location.trim().isEmpty()) return r;
@@ -288,7 +349,7 @@ public final class RouterCore {
                 if((r.code==307||r.code==308)&&"POST".equals(method)) return r; // never resend credentials/body on redirect
                 String m=method; byte[] b=body;
                 if(r.code==303 || ((r.code==301||r.code==302)&&"POST".equals(method))){m="GET";b=null;}
-                uri=next; r=raw(m,uri,b,referer,xhr);
+                uri=next; long _rt=System.nanoTime(); try{r=raw(m,uri,b,referer,xhr);}catch(Exception e){recordRouterActivity(m,uri,0,(System.nanoTime()-_rt)/1000000L,0);throw e;} recordRouterActivity(m,uri,r.code,(System.nanoTime()-_rt)/1000000L,r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length);
             }
             throw new IOException("too many redirects");
         }
@@ -309,6 +370,8 @@ public final class RouterCore {
                     ? "الراوتر رد ووصلنا لصفحة الدخول، لكن قراءة سكريبتاتها كانت هتاكل وقت إرسال الدخول نفسه، فوقفنا قبل ما نبعت أي بيانات. الخطوة الجاية: استنى الراوتر يهدى وجرّب تاني وانت قريب منه."
                     : "سكريبتات صفحة الدخول غير مكتملة القراءة (عدد أو حجم أو رد غير ناجح)، فالأدلة ناقصة وما بعتنا أي بيانات بدل التخمين. الخطوة الجاية: جرّب تاني، ولو اتكررت ابعت التشخيص الآمن للمراجعة.");
                 ScriptEvidence ev=analyzeScripts(scripts,form);
+                String fwBuild=firmwareBuild(page.body+"\n"+scripts);
+                steps.add(fwBuild.isEmpty()?"إصدار الفيرموير الكامل غير ظاهر في الصفحة أو السكريبتات.":"إصدار الفيرموير الكامل: "+fwBuild+".");
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(user==null||user.isEmpty()||pass==null||pass.isEmpty())
                     return done("need-credentials","لقينا صفحة الدخول. اكتب اسم مستخدم وكلمة مرور إعدادات الراوتر من الملصق — مش كلمة مرور الواي فاي.");
@@ -325,8 +388,8 @@ public final class RouterCore {
                     stage("extract-token","بنطلب توكن الدخول من الراوتر نفسه …");
                     Resp tok=request("GET",tokUri,null,page.uri,true);
                     String token=parseXmlToken(tok.body);
-                    steps.add("رد التوكن: HTTP "+tok.code+"، بنية XML "+(token.isEmpty()?"غير مثبتة":"مثبتة")+".");
-                    if(token.isEmpty()) return done("unknown-form","رد التوكن ما كانش XML بعنصر توكن واضح، فاعتبرناه غير مثبت وما بعتنا أي بيانات.");
+                    steps.add("رد التوكن: HTTP "+tok.code+"، قيمة التوكن "+(token.isEmpty()?"غير مثبتة":"مثبتة من نص الرد")+".");
+                    if(token.isEmpty()) return done("unknown-form","رد التوكن ما طلعش منه نص توكن واضح وآمن، فاعتبرناه غير مثبت وما بعتنا أي بيانات.");
                     loginToken=token;
                     passwordValue=ev.formula.apply(pass,token);
                     stage("submit-login","أثبتنا صيغة التحويل من سكريبت الصفحة، وهنبعت نموذج الراوتر الفعلي مرة واحدة بس …");
@@ -344,9 +407,7 @@ public final class RouterCore {
                 stage("verify-session","الراوتر رد بعد الدخول (HTTP "+after.code+")، وبنتحقق من الجلسة …");
                 steps.add(diagnostics(after,null));
                 Result v=verdict(after);
-                if(v.verdict.equals("unknown-session")){
-                    try{ Resp root=request("GET",base,null,after.uri,false); Result rv=verdict(root); if(rv.verdict.equals("login-ok")||rv.verdict.equals("login-failed")) return rv; }catch(Exception ignored){}
-                }
+                if(!v.verdict.equals("login-ok")) steps.add(afterAttemptDiagnostic(after,passwordValue,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
                 if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
@@ -366,22 +427,18 @@ public final class RouterCore {
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.isLoginForm();
             String low=after.body.toLowerCase(Locale.ROOT);
-            // Word boundaries: "want"/"unwanted" must not count as WAN, and
-            // scattered substrings are not session proof. Require a logout
-            // word plus two distinct structural words (DSL/WAN/WLAN).
             boolean logoutWord=Pattern.compile("\\blogout\\b").matcher(low).find()||after.body.contains("تسجيل الخروج");
             int structural=0;
             for(String w:new String[]{"dsl","wan","wlan"}) if(Pattern.compile("\\b"+w+"\\b").matcher(low).find()) structural++;
             boolean marker=logoutWord&&structural>=2;
-            // A login page framed in an iframe is not session proof either:
-            // the framed document was not fetched/verified, so success must
-            // not be claimed from the outer page's markers alone.
             boolean iframeLogin=Pattern.compile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*[\"''][^\"'']*login[^\"'']*[\"'']")
                 .matcher(after.body).find();
+            String err=explicitLoginError(after.body);
             if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
-            if(!loginAgain && marker && !iframeLogin) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
-            if(loginAgain) return done("login-failed","لسه نموذج الدخول ظاهر، فالدخول ما نجحش. ممكن البيانات أو صيغة الفيرموير مختلفة، أو الدخول مقفول مؤقتًا. استنى دقيقة، وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي — وجرّب المتصفح للتأكد.");
+            if(!err.isEmpty()) return done("login-failed","ظهرت علامة خطأ صريحة من الراوتر ("+err+")، فالدخول ما نجحش. استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي.");
+            if(loginAgain) return done("unknown-session","لسه نموذج الدخول ظاهر من غير علامة خطأ صريحة، فالنتيجة غير مؤكدة: بعض فيرموير ZTE بيرجع إطار الدخول على / حتى بعد نجاح الجلسة. ما تكررش بسرعة؛ جرّب المتصفح أو ابعت التشخيص الآمن.");
+            if(marker && !iframeLogin) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
             if(iframeLogin) return done("unknown-session","الصفحة فيها إطار iframe لصفحة دخول، فمش هنقول نجح من علامات الصفحة الخارجية لوحدها. الخطوة الجاية: جرّب الدخول من المتصفح للتأكد، وابعت التشخيص الآمن للمراجعة.");
             return done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
         }
@@ -446,7 +503,7 @@ public final class RouterCore {
                 out.add(f.copy(v));
             }
             // Script-added fields only when a literal assignment proves them.
-            for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken")){
+            for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","_sessionTOKEN")){
                 if(ev.assignments.containsKey(name)&&!hasField(out,name))
                     out.add(new Field(name,ev.assignments.get(name),"hidden",false,false));
             }
@@ -681,12 +738,16 @@ public final class RouterCore {
         // _sessionTOKEN page literal: var _sessionTOKEN='...' (unique only).
         // It is a value the page itself hands out, so addParameter with it is
         // a literal field, never "unknown" blocking webSubmitComplete().
-        for(String vn:new String[]{"_sessionTOKEN","_sessionToken"}){
+        for(String vn:new String[]{"_sessionTOKEN","_sessionToken","_sessionTmpToken"}){
             Set<String> vals=new LinkedHashSet<>();
             Matcher lm=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?"+Pattern.quote(vn)+"\\s*=(?!=)\\s*[\"'']([^\"'']*)[\"'']").matcher(s);
             while(lm.find())vals.add(lm.group(1));
             if(vals.size()==1)ev.literalVars.put(vn,vals.iterator().next());
         }
+        // _sessionTmpToken is the page variable name on Ahmed's capture;
+        // the POST field name is _sessionTOKEN.
+        if(ev.literalVars.containsKey("_sessionTmpToken")&&!ev.literalVars.containsKey("_sessionTOKEN"))
+            ev.literalVars.put("_sessionTOKEN",ev.literalVars.get("_sessionTmpToken"));
         // Hash-write proof: the script actually writes a hash variable (or a
         // sha256(...) expression) into Frm_Password. Without this write,
         // addParameter('Password', $('#Frm_Password').val()) reads whatever
@@ -703,6 +764,16 @@ public final class RouterCore {
                 ev.frmPasswordHashWritten=true;
         }
         parseWebSubmit(s,form,ev,bareHashVars,frmPassVars,xmlTextVars);
+        if(ev.webSubmitPresent){
+            boolean hasSession=false;
+            for(ScriptField sf:ev.scriptFields)if(sf.name.equals("_sessionTOKEN")||sf.name.equals("_sessionToken"))hasSession=true;
+            if(!hasSession&&ev.literalVars.containsKey("_sessionTOKEN"))
+                ev.scriptFields.add(new ScriptField("_sessionTOKEN","literal",ev.literalVars.get("_sessionTOKEN")));
+            else if(!hasSession&&form!=null){
+                for(Field ff:form.fields)if((ff.name.equals("_sessionTOKEN")||ff.name.equals("_sessionToken"))&&!ff.value.isEmpty())
+                    ev.scriptFields.add(new ScriptField("_sessionTOKEN","form:"+ff.name,""));
+            }
+        }
         boolean bareTied=false;
         for(ScriptField sf:ev.scriptFields)if(sf.kind.equals("hash"))bareTied=true;
         if(!bareTied)for(String hv:bareHashVars)
@@ -985,31 +1056,110 @@ public final class RouterCore {
             return true; }
         return true;
     }
+    /**
+     * Token contract from external ZTE research + Ahmed capture:
+     * XML -> root.text only for ajax_response_xml_root; different root
+     * is unproven. Non-XML -> digits/commas as-is, mixed text -> one
+     * unambiguous first integer. Fail-closed: empty, '<'/'>', >512,
+     * HTML/DOCTYPE/ENTITY.
+     */
     static String parseXmlToken(String body){
-        if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.toLowerCase(Locale.ROOT).contains("<!doctype")||body.toLowerCase(Locale.ROOT).contains("<!entity")||body.contains("Frm_Password"))return "";
+        if(body==null)return "";
+        String trimmed=body.trim();
+        if(trimmed.isEmpty()||trimmed.length()>512)return "";
+        String low=body.toLowerCase(Locale.ROOT);
+        if(low.contains("<html")||low.contains("<!doctype")||low.contains("<!entity")||body.contains("Frm_Password"))return "";
+        // XML: token is root.text only, and only for the confirmed ZTE
+        // root ajax_response_xml_root. A different root is unproven.
         try{
             DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
             try{f.setNamespaceAware(false);}catch(Exception ignored){}
-            try{f.setXIncludeAware(false);}catch(Exception ignored){} // some Android parsers reject this; DOCTYPE already rejected above
+            try{f.setXIncludeAware(false);}catch(Exception ignored){}
             try{f.setExpandEntityReferences(false);}catch(Exception ignored){}
             try{f.setValidating(false);}catch(Exception ignored){}
-            // Isolated: some Android parsers reject this feature. Failure must
-            // not abort token parsing; DOCTYPE/ENTITY already rejected above.
             try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
             try{f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd",false);}catch(Exception ignored){}
-            Document d=f.newDocumentBuilder().parse(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
-            NodeList all=d.getElementsByTagName("*");
-            for(int i=0;i<all.getLength();i++){
-                Element e=(Element)all.item(i); String n=e.getTagName().toLowerCase(Locale.ROOT);
-                if(n.equals("g_logintoken")||n.equals("logintoken")||n.equals("frm_logintoken")){
-                    String v=e.getTextContent()==null?"":e.getTextContent().trim();
-                    if(v.matches("[A-Za-z0-9_-]{4,128}"))return v;
+            DocumentBuilder db=f.newDocumentBuilder();
+            db.setErrorHandler(new org.xml.sax.ErrorHandler(){
+                public void warning(org.xml.sax.SAXParseException e){}
+                public void error(org.xml.sax.SAXParseException e)throws org.xml.sax.SAXException{throw e;}
+                public void fatalError(org.xml.sax.SAXParseException e)throws org.xml.sax.SAXException{throw e;}
+            });
+            Document d=db.parse(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+            Node root=d.getDocumentElement();
+            if(root==null||!"ajax_response_xml_root".equals(root.getNodeName()))return "";
+            StringBuilder sb=new StringBuilder();
+            NodeList kids=root.getChildNodes();
+            for(int i=0;i<kids.getLength();i++){
+                Node n=kids.item(i);
+                if(n.getNodeType()==Node.TEXT_NODE||n.getNodeType()==Node.CDATA_SECTION_NODE){
+                    String v=n.getNodeValue(); if(v!=null)sb.append(v);
                 }
             }
+            return validToken(sb.toString().trim());
         }catch(Exception ignored){}
+        // Non-XML: digits/commas as-is; mixed text -> first integer only
+        // if unambiguous (one distinct integer), otherwise fail closed.
+        if(trimmed.contains("<")||trimmed.contains(">"))return "";
+        if(trimmed.matches("[0-9,]+"))return validToken(trimmed);
+        Matcher im=Pattern.compile("[0-9]+").matcher(trimmed);
+        java.util.Set<String> ints=new java.util.LinkedHashSet<>();
+        while(im.find())ints.add(im.group());
+        if(ints.size()!=1)return "";
+        return validToken(ints.iterator().next());
+    }
+    static String validToken(String value){
+        if(value==null)return "";
+        value=value.trim();
+        if(value.isEmpty()||value.length()>512||value.contains("<")||value.contains(">"))return "";
+        String[] lines=value.split("\\r?\\n",-1);
+        if(lines.length>1){
+            java.util.Set<String> distinct=new java.util.HashSet<>();
+            for(String ln:lines)distinct.add(ln.trim());
+            if(distinct.size()>1)return "";
+        }
+        return value;
+    }
+    static String firmwareBuild(String text){
+        if(text==null)return "";
+        Matcher m=Pattern.compile("\\bV[0-9]+(?:\\.[0-9]+){1,3}(?:_[A-Za-z0-9]+)+\\b").matcher(text);
+        java.util.Set<String> found=new java.util.LinkedHashSet<>();
+        while(m.find())found.add(m.group());
+        return found.size()==1?found.iterator().next():"";
+    }
+    static String explicitLoginError(String body){
+        if(body==null)return "";
+        String visible=body.replaceAll("(?is)<script\\b[^>]*>.*?</script>"," ")
+                           .replaceAll("(?is)<style\\b[^>]*>.*?</style>"," ")
+                           .replaceAll("(?is)<!--.*?-->"," ");
+        Matcher em=Pattern.compile("(?is)login_err_msg[^>]*>\\s*([^<]{1,160})").matcher(visible);
+        if(em.find()&&!em.group(1).trim().isEmpty())return "login_err_msg";
+        if(Pattern.compile("(?is)login_err_msg\\s*[:=]\\s*[\"''][^\"'']+[\"'']").matcher(body).find())return "login_err_msg";
+        String text=visible.replaceAll("(?is)<[^>]+>"," ");
+        if(Pattern.compile("(?i)\\bwrong\\b").matcher(text).find())return "wrong";
+        if(Pattern.compile("(?i)\\binvalid\\b").matcher(text).find())return "invalid";
         return "";
+    }
+    static String afterAttemptDiagnostic(Resp after,String passwordValue,String loginToken,ScriptEvidence ev){
+        String err=explicitLoginError(after.body);
+        String clean=sanitizeCaptureHtml(after.body==null?"":after.body);
+        // Remove exact secrets if the router echoed them, plus long runs.
+        if(passwordValue!=null&&!passwordValue.isEmpty())clean=clean.replace(passwordValue,"[REDACTED]");
+        if(loginToken!=null&&!loginToken.isEmpty())clean=clean.replace(loginToken,"[REDACTED]");
+        if(ev!=null)for(String v:ev.literalVars.values())if(v!=null&&v.length()>=4)clean=clean.replace(v,"[REDACTED]");
+        clean=clean.replaceAll("[A-Za-z0-9+/=_-]{16,}","[REDACTED-LONG]");
+        clean=clean.replaceAll("\\s+"," ").trim();
+        if(clean.length()>300)clean=clean.substring(0,300);
+        return "بعد المحاولة (أول 300 حرف منقاة): "+clean+" | نص خطأ صريح: "+(err.isEmpty()?"غير موجود":"موجود ("+err+")")+".";
+    }
+    static void collectTextNodes(Node n,StringBuilder sb){
+        if(n.getNodeType()==Node.TEXT_NODE||n.getNodeType()==Node.CDATA_SECTION_NODE){
+            String v=n.getNodeValue(); if(v!=null)sb.append(v); return;
+        }
+        NodeList kids=n.getChildNodes();
+        for(int i=0;i<kids.getLength();i++)collectTextNodes(kids.item(i),sb);
     }
     static String sha256Hex(String input)throws Exception{
         byte[] d=MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
