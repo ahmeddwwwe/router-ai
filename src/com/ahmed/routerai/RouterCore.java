@@ -302,6 +302,10 @@ public final class RouterCore {
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
         final Transport transport; boolean postSubmitted=false; String inlineScripts="";
         boolean pageFetched=false; boolean scriptsReserveStopped=false; String postRedirectLocation="";
+        /** Byte cap for raw() reads; discovery lowers it to 256KB. */
+        int readCap=1048576;
+        /** Query-bearing candidates seen but never fetched (evidence only). */
+        final List<String> queryCandidates=new ArrayList<>();
         final String attemptId=currentAttemptId;
         final List<Field> formFields=new ArrayList<>(); final List<Field> sentFields=new ArrayList<>();
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
@@ -342,7 +346,7 @@ public final class RouterCore {
             in=r.code>=400?c.getErrorStream():c.getInputStream();
             if(in!=null){
                 ByteArrayOutputStream bos=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n;
-                while((n=in.read(buf))>0){ timeout(1); if(bos.size()+n>1048576){r.truncated=true;break;} bos.write(buf,0,n); }
+                while((n=in.read(buf))>0){ timeout(1); if(bos.size()+n>readCap){r.truncated=true;break;} bos.write(buf,0,n); }
                 r.body=decode(bos.toByteArray(),r.contentType);
             }
             return r;
@@ -426,7 +430,7 @@ public final class RouterCore {
                 steps.add(diagnostics(after,null));
                 Result v=verdict(after);
                 if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(after,15000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
-                else steps.add(afterAttemptDiagnostic(after,passwordValue,loginToken,ev));
+                else steps.add(afterAttemptDiagnostic(after,passwordValue,pass,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
                 if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
@@ -577,6 +581,13 @@ public final class RouterCore {
                 +"\",\"source\":\""+CVE_SOURCE+"\"}";
         }
         String explorePostLogin(Resp root,long budgetMs)throws Exception{
+            // Discovery never needs more than 256KB per page; lower the read
+            // cap so a hostile/broken body cannot buffer 1MB each time.
+            int prevCap=readCap; readCap=262144; queryCandidates.clear();
+            try{ return explorePostLoginInner(root,budgetMs); }
+            finally{ readCap=prevCap; }
+        }
+        String explorePostLoginInner(Resp root,long budgetMs)throws Exception{
             long start=System.nanoTime();
             List<String> pages=new ArrayList<>(),skipped=new ArrayList<>(),checked=new ArrayList<>();
             String firmware="",fwSource="",fwEvidence="";
@@ -645,6 +656,9 @@ public final class RouterCore {
             b.append("{\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
              .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"security\":").append(securityJson(firmware)).append(",\"pagesFetched\":").append(pages.size())
              .append(",\"budgetMs\":").append(budgetMs).append(",\"budgetStop\":").append(budgetStop)
+             .append(",\"queryCandidates\":[")
+             .append(String.join(",",queryCandidates.stream().map(x->"\""+jsonEsc(x)+"\"").collect(java.util.stream.Collectors.toList())))
+             .append("]")
              .append(",\"queue\":[");
             for(int i=0;i<queuePaths.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(queuePaths.get(i))).append('"');}
             b.append("],\"checkedPaths\":[");
@@ -662,6 +676,24 @@ public final class RouterCore {
                 ||kind.equals("location")||kind.equals("redirect")||kind.equals("script"))return -1;
             return explorePriority(safePath((URI)item[0]));
         }
+        /** Path + parameter NAMES only (values dropped) so a query-bearing
+         *  candidate is evidence in the report without ever being fetched. */
+        static String queryShape(URI u,String raw){
+            String path=u!=null?safePath(u):(raw==null?"":raw.split("\\?")[0]);
+            String q=u!=null?u.getRawQuery():null;
+            if(q==null&&raw!=null&&raw.contains("?"))q=raw.substring(raw.indexOf('?')+1);
+            if(q==null||q.isEmpty())return "";
+            List<String> names=new ArrayList<>();
+            for(String pair:q.split("&")){
+                if(pair.isEmpty())continue;
+                String n=pair.split("=")[0];
+                if(n.isEmpty()||n.length()>40)continue;
+                if(!n.matches("[A-Za-z0-9_.\\[\\]-]+"))continue;
+                if(!names.contains(n))names.add(n);
+                if(names.size()>=8)break;
+            }
+            return path+"?"+String.join("&",names);
+        }
         void enqueueExploreCandidate(List<Object[]> queue,java.util.Set<String> seen,
                 List<String> skipped,URI from,String rawValue,String kind,int depth){
             String raw=rawValue==null?"":rawValue.trim();
@@ -669,9 +701,18 @@ public final class RouterCore {
             if(raw.isEmpty()||raw.startsWith("#")||raw.toLowerCase(Locale.ROOT).startsWith("javascript:")
                 ||raw.toLowerCase(Locale.ROOT).startsWith("mailto:")){
                 skipped.add(skipJson(raw.isEmpty()?fromPath:raw,"رابط غير قابل للجلب"));return;}
-            if(raw.contains("?")){skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));return;}
+            if(raw.contains("?")){
+                // Recorded as evidence only (parameter NAMES, never values) and
+                // never fetched: on ZTE firmware a query can perform an action.
+                URI q; try{q=resolveAgainst(from,raw);}catch(Exception e){q=null;}
+                String cand=queryShape(q,raw);
+                if(!cand.isEmpty()&&!queryCandidates.contains(cand))queryCandidates.add(cand);
+                skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));return;}
             URI next; try{next=resolveAgainst(from,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));return;}
-            if(next.getRawQuery()!=null){skipped.add(skipJson(safePath(next),"فيه query"));return;}
+            if(next.getRawQuery()!=null){
+                String cand=queryShape(next,raw);
+                if(!cand.isEmpty()&&!queryCandidates.contains(cand))queryCandidates.add(cand);
+                skipped.add(skipJson(safePath(next),"فيه query"));return;}
             // Same origin as the login/post-login root (base may have
             // been upgraded to https); never follow off-router.
             if(!sameOrigin(base,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));return;}
@@ -874,7 +915,7 @@ public final class RouterCore {
         static String visibleText(String html){
             String x=sanitizeCaptureHtml(stripScriptStyle(html));
             x=decodeEntities(x.replaceAll("(?is)<[^>]+>"," ")).replaceAll("\\s+"," ").trim();
-            x=x.replaceAll("(?i)(\"?(?:password|passwd|pwd|token|secret|cookie|session)\"?\\s*[:=]\\s*\")[^\"]*\"","$1<redacted>\"");
+            x=x.replaceAll("(?i)(\"?(?:password|passwd|pwd|token|secret|cookie|session|psk|presharedkey|keypassphrase|wlan_pass|passphrase|wpapsk)\"?\\s*[:=]\\s*\")[^\"]*\"","$1<redacted>\"");
             x=x.replaceAll("(?i)((?:password|passwd|pwd|token|secret|cookie|session)\\s*[:=]\\s*)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.,،\\s]|$))[^\\s،,\"'<>]+","$1<redacted>");
             x=x.replaceAll("[A-Za-z0-9+/=_-]{16,}","[REDACTED-LONG]");
             return x;
@@ -886,7 +927,7 @@ public final class RouterCore {
             else if(t.startsWith("<?xml")||(contentType!=null&&contentType.toLowerCase(Locale.ROOT).contains("xml")))kind="xml";
             if(kind.isEmpty())return "";
             String x=sanitizeCaptureHtml(t);
-            x=x.replaceAll("(?i)(\"?(?:password|passwd|pwd|token|secret|cookie|session)\"?\\s*[:=]\\s*\")[^\"]*\"","$1<redacted>\"");
+            x=x.replaceAll("(?i)(\"?(?:password|passwd|pwd|token|secret|cookie|session|psk|presharedkey|keypassphrase|wlan_pass|passphrase|wpapsk)\"?\\s*[:=]\\s*\")[^\"]*\"","$1<redacted>\"");
             x=x.replaceAll("[A-Za-z0-9+/=_-]{16,}","[REDACTED-LONG]").replaceAll("\\?[^\\s\"']*","?[REDACTED-QUERY]");
             x=x.replaceAll("\\s+"," ").trim();
             if(x.length()>600)x=x.substring(0,600);
@@ -1736,10 +1777,13 @@ public final class RouterCore {
         if(Pattern.compile("(?i)\\binvalid\\b").matcher(text).find())return "invalid";
         return "";
     }
-    static String afterAttemptDiagnostic(Resp after,String passwordValue,String loginToken,ScriptEvidence ev){
+    static String afterAttemptDiagnostic(Resp after,String passwordValue,String rawPassword,String loginToken,ScriptEvidence ev){
         String err=explicitLoginError(after.body);
         String clean=sanitizeCaptureHtml(after.body==null?"":after.body);
         // Remove exact secrets if the router echoed them, plus long runs.
+        // The RAW password is scrubbed first: a broken firmware can echo it
+        // verbatim in the failure page, and only the hash was scrubbed before.
+        if(rawPassword!=null&&rawPassword.length()>=4)clean=clean.replace(rawPassword,"[REDACTED]");
         if(passwordValue!=null&&!passwordValue.isEmpty())clean=clean.replace(passwordValue,"[REDACTED]");
         if(loginToken!=null&&!loginToken.isEmpty())clean=clean.replace(loginToken,"[REDACTED]");
         if(ev!=null)for(String v:ev.literalVars.values())if(v!=null&&v.length()>=4)clean=clean.replace(v,"[REDACTED]");

@@ -216,7 +216,7 @@ public class RouterBridge {
     // writes known secret patterns verbatim to Downloads.
     static boolean assertNoSecrets(String payload){
         if(payload==null)return false;
-        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\b[0-9a-f]{64}\\b|https?://[^\\s\"?]+\\?[^\\s\"]+|(?:password|passwd|pwd|token|secret|cookie|session(?:id)?|frm_password|fakepaspassword)\\s*[:=]\\s*(?!<redacted>)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.,،\\s]|$))[^\\s،,\"'<>}]+).*");
+        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\b[0-9a-f]{64}\\b|https?://[^\\s\"?]+\\?[^\\s\"]+|(?:password|passwd|pwd|token|secret|cookie|session(?:id)?|frm_password|fakepaspassword|psk|presharedkey|keypassphrase|wlan_pass|passphrase|wpapsk)\"?\\s*[:=]\\s*\"?(?!<redacted>)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.,،\\s\"']|$))[^\\s،,\"'<>}]+).*");
     }
     private void deliverStage(String stage,String message){
         final String js="window.__routerStage && window.__routerStage("+JSONObject.quote(stage==null?"":stage)+","+JSONObject.quote(message==null?"":message)+");";
