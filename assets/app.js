@@ -794,8 +794,35 @@ function buildDiagnosticReport(attempt, meta) {
     budgetMs: Number.isInteger(pl.budgetMs) ? pl.budgetMs : null,
     budgetStop: pl.budgetStop === true,
     queue: (Array.isArray(pl.queue) ? pl.queue : []).slice(0, 100).map(cleanPath),
-    checkedPaths: (Array.isArray(pl.checkedPaths) ? pl.checkedPaths : []).slice(0, 100).map(cleanPath),
-    pages: (Array.isArray(pl.pages) ? pl.pages : []).slice(0, 20).map((x) => ({
+    checkedPaths: (Array.isArray(pl.checkedPaths) ? pl.checkedPaths : []).slice(0, 200).map(cleanPath),
+    queryCandidates: (Array.isArray(pl.queryCandidates) ? pl.queryCandidates : []).slice(0, 40).map((q) => clean(String(q == null ? "" : q), 120)),
+    probes: (() => { const pr = (pl.probes) || {};
+      const cleanFields2 = (f) => { const out = {};
+        if (!f || typeof f !== "object") return out;
+        Object.keys(f).slice(0, 20).forEach((k) => { out[clean(k, 40)] = clean(String(f[k] == null ? "" : f[k]), 40); });
+        return out; };
+      const chain = (c) => { const o = (c || {});
+        return { attempted: o.attempted === true, found: o.found === true,
+          page: cleanPath(o.page || ""), pageStatus: Number.isInteger(o.pageStatus) ? o.pageStatus : null,
+          dataPath: cleanPath(o.dataPath || ""), dataStatus: Number.isInteger(o.dataStatus) ? o.dataStatus : null,
+          marker: clean(o.marker || "", 40), source: clean(o.source || "", 200),
+          fields: cleanFields2(o.fields) }; };
+      return { dsl: chain(pr.dsl), lanPorts: chain(pr.lanPorts),
+        named: (Array.isArray(pr.named) ? pr.named : []).slice(0, 4).map((n) => ({
+          nextPage: clean(String(n && n.nextPage || ""), 80), attempted: !!(n && n.attempted),
+          status: Number.isInteger(n && n.status) ? n.status : null,
+          marker: clean(n && n.marker || "", 40), found: !!(n && n.found),
+          origin: clean(n && n.origin || "", 40) })) }; })(),
+    navAllowed: (() => { const n = (pl.navAllowed) || {};
+      return { endpoint: clean(n.endpoint || "", 40),
+        params: (Array.isArray(n.params) ? n.params : []).slice(0, 4).map((x) => clean(x, 20)) }; })(),
+    navRequests: (Array.isArray(pl.navRequests) ? pl.navRequests : []).slice(0, 60).map((n) => ({
+      path: cleanPath(n && n.path || ""),
+      params: (Array.isArray(n && n.params) ? n.params : []).slice(0, 4).map((x) => clean(x, 20)),
+      nextPage: clean(String(n && n.nextPage || ""), 120),
+      status: Number.isInteger(n && n.status) ? n.status : null,
+      bytes: Number.isInteger(n && n.bytes) ? n.bytes : null })),
+    pages: (Array.isArray(pl.pages) ? pl.pages : []).slice(0, 60).map((x) => ({
       path: cleanPath(x && x.path || ""), status: Number.isInteger(x && x.status) ? x.status : null,
       bytes: Number.isInteger(x && x.bytes) ? x.bytes : null,
       contentType: clean(x && x.contentType || ""), title: clean(x && x.title || ""),
@@ -823,6 +850,10 @@ function buildDiagnosticReport(attempt, meta) {
           ...(p.reason ? { reason: clean(p.reason) } : {}),
           ...(p.error ? { error: clean(p.error) } : {}) }; })(),
       whyNothing: clean(x && x.whyNothing || "", 300),
+      nav: (() => { const n = (x && x.nav) || null;
+        if (!n) return null;
+        return { params: (Array.isArray(n.params) ? n.params : []).slice(0, 4).map((v) => clean(v, 20)),
+          nextPage: clean(String(n.nextPage || ""), 120) }; })(),
       guessNote: "heuristic-from-labels",
       forms: (Array.isArray(x && x.forms) ? x.forms : []).slice(0, 10).map((f) => ({
         action: cleanPath(f && f.action || ""), method: clean(f && f.method || ""),
@@ -1913,10 +1944,24 @@ if (typeof document !== "undefined") {
         const pl = (res && res.postLogin) || {};
         if (res && res.verdict === "login-ok") {
           const pages = Array.isArray(pl.pages) ? pl.pages : [];
+          const pb = (pl.probes) || {};
+          const dsl = pb.dsl || {}, lanP = pb.lanPorts || {};
+          const df = dsl.fields || {}, lf = lanP.fields || {};
+          const dslLine = dsl.found
+            ? "DSL: نزول " + (df.Downstream_current_rate || "غير متاح") + " / صعود " + (df.Upstream_current_rate || "غير متاح") +
+              " — هامش ضوضاء " + (df.Downstream_noise_margin || "غير متاح")
+            : "DSL: غير متاح — الصفحة أو الحقول مش مثبتة على الفيرموير ده";
+          const lanLine = lanP.found
+            ? "منافذ الشبكة (مش قائمة أجهزة): " + Object.keys(lf).map((k) => k + "=" + lf[k]).join("، ")
+            : "منافذ الشبكة (مش قائمة أجهزة): غير متاح";
+          const clients = (pb.named || []).filter((n) => n && n.nextPage === "Basic_clients_lua.lua")[0];
+          const clientsLine = clients && clients.found
+            ? "صفحة المتصلين: موجودة (اتأكدت بعلامة OBJ_CLIENTS_ID) — الحقول لسه مش موصولة"
+            : "قائمة الأجهزة المتصلة: غير متاح — مفيش صفحة متصلين مثبتة على الفيرموير ده";
           plEl.textContent = "إصدار الفيرموير: " + (pl.firmware || "غير متاح — ما ظهرش في الصفحات اللي اتفحصت") +
             " | صفحات اتجابت: " + (pl.pagesFetched || 0) +
             (pages.length ? " | " + pages.map((x) => x.path + " (HTTP " + x.status + (x.title ? "، " + x.title : "") + ")").join("؛ ") : "") +
-            " | الأجهزة المتصلة: غير متاح — لسه ما شفناش صفحة الأجهزة المتصلة على الفيرموير ده.";
+            " | " + dslLine + " | " + lanLine + " | " + clientsLine;
         } else plEl.textContent = "غير متاح — لسه ما حصلش دخول ناجح وجرد صفحات ما بعد الدخول.";
         const secEl = $("#firmwareSecurity");
         if (secEl) {
