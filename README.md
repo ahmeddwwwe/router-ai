@@ -13,7 +13,7 @@
 ## البناء والاختبار
 - `node tests/run-tests.js`
 - `node tests/user-advanced-test.js`
-- `bash tests/run-java-tests.sh`
+- `bash tests/run-java-tests.sh` — السويت السريع محتاج Android SDK 34 (`android.jar` من `platforms/android-34`) أو متغير `ANDROID_JAR` يشاور عليه؛ من غيره يفشل بـexit 2 ورسالة واضحة، لأنه بيجمّع `RouterBridge` و`DiagnosticFileProvider`.
 - `bash tests/run-deep-tests.sh` (deep، منفصل)
 - GitHub Actions: job سريع وjob deep إجباري منفصل.
 - البناء: `VERSION_CODE=27 VERSION_NAME=2.7.0-debug bash build.sh` (minSdk 24، targetSdk 34، بلا ABI native — Java/WebView).
