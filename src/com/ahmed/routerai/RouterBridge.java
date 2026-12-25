@@ -88,13 +88,14 @@ public class RouterBridge {
     }
     @JavascriptInterface public int androidSdk(){ return Build.VERSION.SDK_INT; }
     @JavascriptInterface public String deviceModel(){ return Build.MANUFACTURER+" "+Build.MODEL; }
-    /** Share-sheet export only: redact, assert, cache file, ACTION_SEND.
-     * No upload, no network, no embedded key. */
+    /** Share-sheet export only: JS redacts values before stringify;
+     * native never modifies the payload. JsonCheck + assertNoSecrets
+     * only refuse. No upload, no network, no embedded key. */
     @JavascriptInterface public boolean shareDiagnosticReport(String payload){
         lastExportError="";
         try{
-            payload=redactExport(payload);
             if(payload==null||payload.length()>1048576){lastExportError="payload-empty-or-too-large";return false;}
+            if(!JsonCheck.isValid(payload)){lastExportError="export-json-invalid";return false;}
             if(!assertNoSecrets(payload)){lastExportError="secret-pattern-detected-export-refused";return false;}
             File dir=new File(context.getCacheDir(),"diagnostics");
             if(!dir.exists()&&!dir.mkdirs()){lastExportError="cache-dir-failed";return false;}
@@ -115,9 +116,9 @@ public class RouterBridge {
     @JavascriptInterface public boolean saveExport(String payload){
         lastExportError="";
         try{
-            payload=redactExport(payload);
-            if(!assertNoSecrets(payload)){lastExportError="secret-pattern-detected-export-refused";return false;}
             if(payload==null||payload.length()>1048576){lastExportError="payload-empty-or-too-large";return false;}
+            if(!JsonCheck.isValid(payload)){lastExportError="export-json-invalid";return false;}
+            if(!assertNoSecrets(payload)){lastExportError="secret-pattern-detected-export-refused";return false;}
             if(Build.VERSION.SDK_INT>=29){
                 ContentValues v=new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME,"router-ai-backup.json");
@@ -169,7 +170,7 @@ public class RouterBridge {
                 RouterCore.Result r=RouterCore.connect(ip,user,pass,new RouterCore.Listener(){
                     @Override public void stage(String stage,String message){ deliverStage(stage,message); }
                 });
-                deliver(r.verdict,r.steps,r.detail,r.verdictMarkersJson,r.postLoginJson);
+                deliver(r.verdict,r.steps,r.detail,r.verdictMarkersJson,r.postLoginJson,r.attemptId,r.fieldsJson,r.sentFieldsJson);
             } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
           } finally { CONNECT_GUARD.set(false); }
         }}).start();
@@ -215,29 +216,17 @@ public class RouterBridge {
     // writes known secret patterns verbatim to Downloads.
     static boolean assertNoSecrets(String payload){
         if(payload==null)return false;
-        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\b[0-9a-f]{64}\\b|https?://[^\\s\"?]+\\?[^\\s\"]+|(?:password|passwd|pwd|token|secret|cookie|session(?:id)?|frm_password|fakepaspassword)\\s*[:=]\\s*(?!<redacted>)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.\\s]|$))[^\\s\",}]+).*");
-    }
-    static String redactExport(String payload){
-        if(payload==null)return null;
-        String out=payload;
-        out=out.replaceAll("(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})","<redacted>");
-        out=out.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}","$1<redacted>");
-        out=out.replaceAll("(?i)(\"(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\"\\s*:\\s*\")[^\"]*(\")","$1<redacted>$2");
-        out=out.replaceAll("(?i)((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\\s*[:=]\\s*)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.\\s]|$))\\S+","$1<redacted>");
-        out=out.replaceAll("(?i)(https?://[^\\s\"?]+)\\?[^\\s\"]*","$1");
-        out=out.replaceAll("(?i)\\b[0-9a-f]{64}\\b","<redacted-hash>");
-        out=out.replaceAll("(?i)((?:cookie|session(?:id)?|_sessiontoken)\\s*[:=]\\s*)\\S+","$1<redacted>");
-        return out;
+        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\b[0-9a-f]{64}\\b|https?://[^\\s\"?]+\\?[^\\s\"]+|(?:password|passwd|pwd|token|secret|cookie|session(?:id)?|frm_password|fakepaspassword)\\s*[:=]\\s*(?!<redacted>)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.,،\\s]|$))[^\\s،,\"'<>}]+).*");
     }
     private void deliverStage(String stage,String message){
         final String js="window.__routerStage && window.__routerStage("+JSONObject.quote(stage==null?"":stage)+","+JSONObject.quote(message==null?"":message)+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }
-    private void deliver(String verdict,List<String> steps,String detail){deliver(verdict,steps,detail,"[]","{}");}
-    private void deliver(String verdict,List<String> steps,String detail,String verdictMarkersJson,String postLoginJson){
+    private void deliver(String verdict,List<String> steps,String detail){deliver(verdict,steps,detail,"[]","{}","","[]","[]");}
+    private void deliver(String verdict,List<String> steps,String detail,String verdictMarkersJson,String postLoginJson,String attemptId,String fieldsJson,String sentFieldsJson){
         StringBuilder sb=new StringBuilder("{\"verdict\":"+JSONObject.quote(verdict==null?"":verdict)+",\"steps\":[");
         for(int i=0;i<steps.size();i++){if(i>0)sb.append(',');sb.append(JSONObject.quote(steps.get(i)==null?"":steps.get(i)));}
-        sb.append("],\"detail\":").append(JSONObject.quote(detail==null?"":detail)).append(",\"verdictMarkers\":").append(verdictMarkersJson==null?"[]":verdictMarkersJson).append(",\"postLogin\":").append(postLoginJson==null?"{}":postLoginJson).append(",\"routerActivity\":["); java.util.List<String> acts=RouterCore.routerActivityJson(); for(int i=0;i<acts.size();i++){if(i>0)sb.append(",");sb.append(acts.get(i));} sb.append("]}");
+        sb.append("],\"detail\":").append(JSONObject.quote(detail==null?"":detail)).append(",\"attemptId\":").append(JSONObject.quote(attemptId==null?"":attemptId)).append(",\"fields\":").append(fieldsJson==null?"[]":fieldsJson).append(",\"sentFields\":").append(sentFieldsJson==null?"[]":sentFieldsJson).append(",\"verdictMarkers\":").append(verdictMarkersJson==null?"[]":verdictMarkersJson).append(",\"postLogin\":").append(postLoginJson==null?"{}":postLoginJson).append(",\"routerActivity\":["); java.util.List<String> acts=RouterCore.routerActivityJson(); for(int i=0;i<acts.size();i++){if(i>0)sb.append(",");sb.append(acts.get(i));} sb.append("]}");
         final String js="window.__routerResult && window.__routerResult("+sb+");";
         webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
     }
