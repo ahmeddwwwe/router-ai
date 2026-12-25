@@ -103,11 +103,13 @@ public class MockRouterTest {
         // Token = whole response text, as g_loginToken's $(xml).text() does
         // (Ahmed capture 2026-12-25: HTTP 200, no token element).
         check("TOK-a ajax root text",RouterCore.parseXmlToken("<ajax_response_xml_root>tokA123</ajax_response_xml_root>").equals("tokA123"));
-        check("TOK-b root text only not descendants",RouterCore.parseXmlToken("<ajax_response_xml_root>ab<a>XX</a>cd</ajax_response_xml_root>").equals("abcd")&&RouterCore.parseXmlToken("<root>123</root>").isEmpty());
+        check("TOK-b root text is getTextContent",RouterCore.parseXmlToken("<ajax_response_xml_root>ab<a>XX</a>cd</ajax_response_xml_root>").equals("abXXcd"));
         check("TOK-c plain digits and mixed first integer",RouterCore.parseXmlToken(" 123,456 \n").equals("123,456")&&RouterCore.parseXmlToken("token: 98765").equals("98765")&&RouterCore.parseXmlToken("no digits").isEmpty()&&RouterCore.parseXmlToken("1 and 2").isEmpty());
         check("TOK-d empty body fail closed",RouterCore.parseXmlToken("").isEmpty()&&RouterCore.parseXmlToken("   ").isEmpty()&&RouterCore.parseXmlToken("<ajax_response_xml_root> </ajax_response_xml_root>").isEmpty());
         check("TOK-e body with angle bracket fail closed",RouterCore.parseXmlToken("abc<def").isEmpty()&&RouterCore.parseXmlToken("abc>def").isEmpty());
         check("TOK overlong fail closed",RouterCore.parseXmlToken("x".repeat(513)).isEmpty());
+        check("TOK-f any root digits token",RouterCore.parseXmlToken("<root>987654</root>").equals("987654")&&RouterCore.parseXmlToken("<?xml version='1.0'?><root>987654</root>").equals("987654")&&RouterCore.parseXmlToken("<whatever>tok_123-ABC</whatever>").equals("tok_123-ABC"));
+        check("TOK-g known token child first",RouterCore.parseXmlToken("<root><g_loginToken>tok12345</g_loginToken></root>").equals("tok12345")&&RouterCore.parseXmlToken("<root><logintoken>tok67890</logintoken></root>").equals("tok67890")&&RouterCore.parseXmlToken("<root>junk<g_logintoken>tok11111</g_logintoken></root>").equals("tok11111"));
         check("TOK two different lines fail closed",RouterCore.parseXmlToken("<ajax_response_xml_root>lineOne\nlineTwo</ajax_response_xml_root>").isEmpty());
         check("xml rejects html number",RouterCore.parseXmlToken("<html>12345678</html>").isEmpty());
         check("entities",RouterCore.decodeEntities("&#90;&#x58;&amp;").equals("ZX&"));
@@ -121,7 +123,7 @@ public class MockRouterTest {
         RouterCore.resetGuardForTest(); nPosted[0]=false; check("N GET/no-method form no submit",RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,n2).verdict.equals("unknown-form")&&!nPosted[0]);
         check("N stripComments preserves http string",RouterCore.stripComments("var u='http://192.168.1.1/x'; // gone\nvar v=1;").contains("http://192.168.1.1/x"));
         check("N xml doctype rejected",RouterCore.parseXmlToken("<!DOCTYPE r [<!ENTITY x 'y'>]><ajax_response_xml_root>abc12345</ajax_response_xml_root>").isEmpty());
-        check("N xml different root unproven",RouterCore.parseXmlToken("<r><token>abc12345</token></r>").isEmpty());
+        check("N xml non-token shape rejected",RouterCore.parseXmlToken("<r><token>not a token!</token></r>").isEmpty()&&RouterCore.parseXmlToken("<root>ab</root>").isEmpty()&&RouterCore.parseXmlToken("<root>hello world</root>").isEmpty());
         RouterCore.Form hf=new RouterCore.Form(); hf.fields.add(new RouterCore.Field("Frm_Username","","text",false,false)); hf.fields.add(new RouterCore.Field("FakePasPassword","","password",false,false)); hf.fields.add(new RouterCore.Field("Frm_Password","","hidden",false,false)); hf.fields.add(new RouterCore.Field("frashnum","7","hidden",false,false));
         RouterCore.ScriptEvidence ev=new RouterCore.ScriptEvidence(); ev.fakeValue="__PASSWORD__"; ev.assignments.put("frashnum","999");
         RouterCore.Session sess=new RouterCore.Session(new URI("http://192.168.1.1/"),"a","secret",null,new ArrayList<>(),null);

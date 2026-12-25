@@ -24,7 +24,7 @@ public class DeepTest {
     static volatile String lastPost = null;
     static final AtomicInteger requests = new AtomicInteger();
     static volatile int scriptStatus = 200;
-    static volatile String tokenBody = "<?xml version='1.0'?><root><g_loginToken>tok12345</g_loginToken></root>";
+    static volatile String tokenBody = "<root>9876543210</root>"; // any root, digits token shape
     static volatile long scriptDelayMs = 0;
     static volatile String successPage = "<html><body><a>Logout</a> DSL WAN</body></html>";
     static volatile int postStatus = 200;
@@ -32,7 +32,11 @@ public class DeepTest {
 
     static volatile int scriptCount = 1;
     static String page() {
-        String body = html.replaceAll("(?is)<script\\s+src=['\"]jquery[^>]*>\\s*</script>", "");
+        // Strip every external script tag from the fixture (jquery src
+        // quoting/path shapes vary); only the /js/s*.js tags added below
+        // are fetched, so a fixture jquery path can never 404 and make
+        // the script evidence "incomplete" before the POST.
+        String body = html.replaceAll("(?is)<script\\b[^>]*\\bsrc\\s*=[^>]*>\\s*</script>", "");
         StringBuilder tags = new StringBuilder();
         for (int k = 0; k < scriptCount; k++) tags.append("<script src='/js/s").append(k).append(".js'></script>");
         int i = body.indexOf("</body>");
@@ -53,7 +57,7 @@ public class DeepTest {
             send(x, postStatus, successPage); return;
         }
         if (path.equals("/")) { send(x, 200, page()); return; }
-        if (path.startsWith("/js/")) {
+        if (path.startsWith("/js/") || path.endsWith(".js")) {
             if (scriptDelayMs > 0) try { Thread.sleep(scriptDelayMs); } catch (InterruptedException ignored) {}
             send(x, scriptStatus, scripts); return;
         }
@@ -139,14 +143,24 @@ public class DeepTest {
         check("E2E happy path actually POSTed", lastPost != null);
         if (lastPost != null) {
             check("E2E post carries the proven username field", lastPost.contains("Username=admin") || lastPost.contains("Frm_Username=admin"));
-            String want = RouterCore.sha256Hex(PW + "tok12345");
+            String want = RouterCore.sha256Hex(PW + "9876543210");
             check("E2E post carries sha256(password+token)", lastPost.contains("Password=" + want) || lastPost.contains("Frm_Password=" + want));
             check("E2E post never carries the plaintext password", !lastPost.contains("p%40ss") && !lastPost.contains("p@ss"));
         }
         String joinedHappy = joined(r);
         check("SEC no password in steps/detail", !joinedHappy.contains(PW) && !joinedHappy.contains("p%40ss"));
-        check("SEC no token value in steps/detail", !joinedHappy.contains("tok12345"));
+        check("SEC no token value in steps/detail", !joinedHappy.contains("9876543210"));
         System.out.println("METRIC happy_path_ms=" + dt + " requests=" + requests.get() + " verdict=" + r.verdict);
+        if (!r.verdict.equals("login-ok")) System.out.println("DIAG happy " + joined(r));
+
+        // 1b. known token child wins over root text (new contract)
+        tokenBody = "<root><g_loginToken>tok12345</g_loginToken></root>";
+        r = run("admin", PW);
+        check("E2E child token login-ok", r.verdict.equals("login-ok"));
+        check("E2E child token POSTed with sha256(password+child)",
+            lastPost != null && lastPost.contains("Password=" + RouterCore.sha256Hex(PW + "tok12345")));
+        if (!r.verdict.equals("login-ok")) System.out.println("DIAG child-token " + joined(r));
+        tokenBody = "<root>9876543210</root>";
 
         // 2. missing script -> fail closed, nothing sent
         scriptStatus = 404;
@@ -156,16 +170,17 @@ public class DeepTest {
         scriptStatus = 200;
 
         // 3. wrong token body
-        tokenBody = "<?xml version='1.0'?><root><other>x</other></root>";
+        tokenBody = "<root>not a token!</root>"; // root text is not token-shaped
         r = run("admin", PW);
         check("EDGE wrong token is unknown-form", r.verdict.equals("unknown-form"));
         check("EDGE wrong token sends nothing", lastPost == null);
-        tokenBody = "<?xml version='1.0'?><root><g_loginToken>tok12345</g_loginToken></root>";
+        tokenBody = "<root>9876543210</root>";
 
         // 4. success page carries a change-password form (D3 regression)
         successPage = "<html><body><a>Logout</a> DSL WAN<form method='post' action='/acc'><input type='password' name='newPass'></form></body></html>";
         r = run("admin", PW);
         check("D3 success page with password form is login-ok", r.verdict.equals("login-ok"));
+        if (!r.verdict.equals("login-ok")) System.out.println("DIAG D3 " + joined(r));
 
         // 5. login form inside an iframe on the "success" page
         successPage = "<html><body><a>Logout</a> DSL WAN<iframe src='/login/index.ghtml'></iframe></body></html>";
