@@ -1,5 +1,5 @@
 "use strict";
-/* راوتري الذكي — Demo build.
+/* راوتر الذكي — Demo build.
    Pure logic first (unit-testable in Node), browser UI after.
    No network calls are made anywhere in this build.
    Secrets policy: API keys and passwords live in memory for the session
@@ -1153,7 +1153,7 @@ if (typeof document !== "undefined") {
             ? `<p class="muted">لسه مفيش قياس متاح على الجهاز ده، فمش هنعرض رقم.</p>`
             : `<p class="muted">عشان نقيس بايتات الواي فاي على الجهاز ده بس، محتاجين إذن «الوصول لبيانات الاستخدام». من غيره مش هنعرض أي رقم.</p>
                <button class="btn" id="usageAccessBtn">فعّل إذن الوصول للاستخدام</button>
-               <p class="muted">الخطوة: الإعدادات ← الوصول لبيانات الاستخدام ← راوتري الذكي ← سماح، وبعدين ارجع هنا.</p>`}
+               <p class="muted">الخطوة: الإعدادات ← الوصول لبيانات الاستخدام ← راوتر الذكي ← سماح، وبعدين ارجع هنا.</p>`}
       </div>`;
     const mq2 = $("#manualQuotaSave2");
     if (mq2) mq2.onclick = () => {
