@@ -280,12 +280,8 @@ main{padding:var(--space-card) max(var(--page-margin),env(safe-area-inset-right)
 .btn.small{min-height:max(48px,3rem);padding:.375rem .875rem;font-size:.8125rem}
 .btn:active{opacity:.85}
 .btn:disabled{opacity:.78;cursor:not-allowed}
-/* الإجراء الأساسي المباشر في بطاقة يلتصق أسفل منطقة العرض فوق
-   التنقل أثناء تمرير بطاقة طويلة؛ محصور ببطاقته فلا تتراكب أزرار
-   بطاقات مختلفة، ويعود لمكانه الطبيعي عند نهاية البطاقة. */
-.card>.btn.primary{
-  position:sticky;bottom:calc(6rem + env(safe-area-inset-bottom));z-index:2;
-}
+/* الإجراء الأساسي في بطاقة يبقى في تدفقها الطبيعي: لا sticky، لأن
+   الالتصاق أسفل العرض كان يتداخل على نص البطاقة في 360x740. */
 
 .row{display:flex;gap:var(--inner-gap);align-items:center;flex-wrap:wrap}
 .row.end{justify-content:flex-end}
