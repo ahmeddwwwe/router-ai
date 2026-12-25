@@ -656,9 +656,7 @@ public final class RouterCore {
             b.append("{\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
              .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"security\":").append(securityJson(firmware)).append(",\"pagesFetched\":").append(pages.size())
              .append(",\"budgetMs\":").append(budgetMs).append(",\"budgetStop\":").append(budgetStop)
-             .append(",\"queryCandidates\":[")
-             .append(String.join(",",queryCandidates.stream().map(x->"\""+jsonEsc(x)+"\"").collect(java.util.stream.Collectors.toList())))
-             .append("]")
+             .append(",\"queryCandidates\":").append(queryCandidatesJson())
              .append(",\"queue\":[");
             for(int i=0;i<queuePaths.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(queuePaths.get(i))).append('"');}
             b.append("],\"checkedPaths\":[");
@@ -693,6 +691,15 @@ public final class RouterCore {
                 if(names.size()>=8)break;
             }
             return path+"?"+String.join("&",names);
+        }
+        /** JSON array of the recorded query candidates (names only). */
+        String queryCandidatesJson(){
+            StringBuilder q=new StringBuilder("[");
+            for(int i=0;i<queryCandidates.size();i++){
+                if(i>0)q.append(',');
+                q.append('"').append(jsonEsc(queryCandidates.get(i))).append('"');
+            }
+            return q.append(']').toString();
         }
         void enqueueExploreCandidate(List<Object[]> queue,java.util.Set<String> seen,
                 List<String> skipped,URI from,String rawValue,String kind,int depth){
