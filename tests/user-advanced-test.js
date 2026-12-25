@@ -84,6 +84,11 @@ check('assistant local rules',js.includes('المساعد — قواعد محل�
 check('bdi isolation',css.includes('bdi{unicode-bidi:isolate}')&&js.includes('<bdi dir="ltr">'));
 check('badge nowrap',css.includes('white-space:nowrap'));
 check('stat clamp',css.includes('clamp(.95rem,4.6vw,1.25rem)'));
+check('2.2 type scale',css.includes('--fs-screen')&&css.includes('--lh-body:1.7'));
+check('2.2 two spacing vars',css.includes('--space-inner')&&css.includes('--space-card'));
+check('2.2 home connect before demo numbers',js.indexOf('اربط راوترك')<js.indexOf('حالة النت الآن'));
+check('2.2 journey back cancel retry',js.includes('connBackBtn')&&js.includes('connCancelBtn')&&js.includes('connRetryBtn'));
+check('2.2 demo numbers smaller',css.includes('.demo-numbers .stat .v'));
 console.log(`AdvancedUserTest: ${pass} passed, ${fail} failed`);
 notes.forEach(n=>console.log('FAIL',n));
 process.exit(fail?1:0);

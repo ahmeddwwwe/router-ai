@@ -716,7 +716,7 @@ const uiChecks = [
     netConfig.includes("192.168.1.1")],
   ["bridge rejects non-private addresses", routerBridge.includes("isPrivateIpv4") &&
     routerBridge.includes("o[0]==192 && o[1]==168") &&
-    routerBridge.includes("رفضنا العنوان")],
+    routerBridge.includes("مش عنوان شبكة محلية")],
   ["bridge stores only cert pins, never credentials", routerBridge.includes('getSharedPreferences("router-cert-pins"') && !/putString\([^)]*(pass|password|credential)/i.test(routerBridge) && !/FileOutputStream/.test(routerBridge)],
   ["core https upgrade same host + TOFU pinning", routerBridge.includes("isHttpsUpgrade") && routerBridge.includes("spkiPin") && routerBridge.includes("pin mismatch")],
   ["bridge no config-changing endpoints", !/\/reboot|factory_reset|setValue|apply\.lua/i.test(routerBridge)],
@@ -840,7 +840,7 @@ for (const [name, ok] of [
     routerBridgeFile.includes("isAllowedGateway") && js.includes("RouterNative.isAllowedGateway")],
   ["D8 canExport bridge + UI asks first", routerBridgeFile.includes("public boolean canExport()") &&
     js.includes("RouterNative.canExport") && js.includes("أندرويد 10 أو أحدث")],
-  ["D9 structural redaction", routerCore.includes("Structural first")],
+  ["D9 restricted redaction", routerCore.includes("D9 restricted")],
   ["D10 dead code removed", !routerCore.includes("steps0") &&
     !routerBridgeFile.includes("private static String esc")],
   ["UI home CTA to setup", js.includes('id="goSetupBtn"') && js.includes("ابدأ ربط الراوتر")],
@@ -858,6 +858,15 @@ for (const [name, ok] of [
     css.includes("clamp(.95rem,4.6vw,1.25rem)") && css.includes("bdi{unicode-bidi:isolate}") &&
     js.includes('<bdi dir="ltr">')],
   ["UI disabled button readable", css.includes(".btn:disabled{opacity:.78")],
+  ["UI 2.2 type scale", css.includes("--fs-screen:1.5rem") && css.includes("--fs-card:1.1875rem") &&
+    css.includes("--lh-body:1.7") && css.includes("--fs-label:.8125rem")],
+  ["UI 2.2 two spacing vars", css.includes("--space-inner:16px") && css.includes("--space-card:24px")],
+  ["UI 2.2 home connect first", js.indexOf("اربط راوترك") < js.indexOf("حالة النت الآن") &&
+    js.includes("مش مربوط حقيقي لسه") && js.includes("demo-numbers")],
+  ["tone cause+next+no-data", !routerCore.includes("رفضنا") && !routerCore.includes("حماية لبياناتك") &&
+    routerCore.includes("الخطوة الجاية") && routerCore.includes("وما اتبعتش أي بيانات")],
+  ["UI 2.2 journey steps+actions", js.includes('class="journey"') && js.includes("بيانات الملصق") &&
+    js.includes('id="connBackBtn"') && js.includes('id="connCancelBtn"') && js.includes('id="connRetryBtn"')],
 ]) scenario("static_text_checks", name, () => ok === true || "check failed");
 
 /* ---- Report ----
