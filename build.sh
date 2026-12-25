@@ -54,27 +54,20 @@ esac
 VERSION_NAME="${VERSION_NAME:-0.1-demo}"
 echo "Version: code=$VERSION_CODE name=$VERSION_NAME"
 
-# --- Tests (before building/signing; skipped with a warning if no node) -----
+# --- Tests (before building/signing; build FAILS without node) ------------
 TEST_LOG="$(mktemp)"
 trap 'rm -f "$TEST_LOG"' EXIT
-if command -v node >/dev/null 2>&1; then
-  if [ -f tests/run-tests.js ]; then
-    echo "Running node tests (tests/run-tests.js)..."
-    if node tests/run-tests.js >"$TEST_LOG" 2>&1; then
-      echo "Node tests: PASS"
-    else
-      cat "$TEST_LOG" >&2
-      die "node tests failed; not building/signing"
-    fi
-  else
-    echo "WARNING: tests/run-tests.js not found; skipping tests" | tee "$TEST_LOG" >&2
-  fi
+command -v node >/dev/null 2>&1 || die "node not found on PATH; refusing to build an untested APK"
+[ -f tests/run-tests.js ] || die "tests/run-tests.js not found; refusing to build untested"
+echo "Running node tests (tests/run-tests.js)..."
+if node tests/run-tests.js >"$TEST_LOG" 2>&1; then
+  echo "Node tests: PASS"
 else
-  echo "WARNING: node not found on PATH; skipping tests" | tee "$TEST_LOG" >&2
+  cat "$TEST_LOG" >&2
+  die "node tests failed; not building/signing"
 fi
-if command -v node >/dev/null 2>&1 && [ -f tests/user-advanced-test.js ]; then
-  node tests/user-advanced-test.js >>"$TEST_LOG" 2>&1 || die "advanced user test failed"
-fi
+[ -f tests/user-advanced-test.js ] || die "tests/user-advanced-test.js not found; refusing to build untested"
+node tests/user-advanced-test.js >>"$TEST_LOG" 2>&1 || die "advanced user test failed"
 if [ -f tests/run-java-tests.sh ]; then
   bash tests/run-java-tests.sh >>"$TEST_LOG" 2>&1 || die "java mock-router test failed"
 fi
@@ -117,6 +110,9 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
   || die "zipalign verification failed for $WORK/app-aligned.apk"
 
 mkdir -p "$(dirname "$OUT")"
+# pass:android is the well-known default password of a DEBUG keystore only.
+# It is documented here as a deliberate debug-only decision: this key must
+# never sign a release build, and the keystore lives outside the source tree.
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --out "$OUT" "$WORK/app-aligned.apk"
 
