@@ -622,9 +622,10 @@ public final class RouterCore {
                 fetched++;
                 String[] fw=firmwareEvidence(page.body);
                 if(firmware.isEmpty()&&!fw[0].isEmpty()){firmware=fw[0];fwSource=path;fwEvidence=fw[1];}
-                pages.add(pageJson(page,bytes));
-                if(depth>=3)continue;
                 List<String[]> links=extractLinkDetails(page.body);
+                String xhr=xhrProbe(page,referer,start,budgetMs);
+                pages.add(pageJson(page,bytes,exploreDiagnosticsJson(page,links)+",\"xhrProbe\":"+xhr));
+                if(depth>=3)continue;
                 Collections.sort(links,new Comparator<String[]>(){public int compare(String[] x,String[] y){
                     return Integer.compare(explorePriority(x[0]),explorePriority(y[0]));}});
                 for(String[] link:links)
@@ -658,7 +659,7 @@ public final class RouterCore {
             // fetched before ordinary links so a frameset menu is not
             // starved by the page cap; then devices>wan>dsl>wifi.
             if(kind.equals("frame")||kind.equals("iframe")||kind.equals("meta-refresh")
-                ||kind.equals("location")||kind.equals("redirect"))return -1;
+                ||kind.equals("location")||kind.equals("redirect")||kind.equals("script"))return -1;
             return explorePriority(safePath((URI)item[0]));
         }
         void enqueueExploreCandidate(List<Object[]> queue,java.util.Set<String> seen,
@@ -683,6 +684,114 @@ public final class RouterCore {
         static String skipJson(String path,String reason){
             String p=path==null?"":path.split("\\?")[0];
             return "{\"path\":\""+jsonEsc(p)+"\",\"reason\":\""+jsonEsc(reason)+"\"}";
+        }
+        static String sanitiseCandidate(String raw){
+            String c=raw==null?"":raw.trim();
+            String low=c.toLowerCase(Locale.ROOT);
+            if(low.startsWith("javascript:"))return "javascript:";
+            if(low.startsWith("mailto:"))return "mailto:";
+            c=c.split("\\?")[0].replaceAll("[\"'\\s<>]","");
+            if(low.startsWith("http://")||low.startsWith("https://")||c.startsWith("//")){
+                try{c=safePath(new URI(c.startsWith("//")?"https:"+c:c));}catch(Exception e){c="/";}
+            }
+            c=c.replaceAll("[A-Za-z0-9+=_-]{32,}","[REDACTED-LONG]");
+            return c.length()>160?c.substring(0,160):c;
+        }
+        String exploreRejectReason(URI from,String rawValue){
+            String raw=rawValue==null?"":rawValue.trim();
+            String low=raw.toLowerCase(Locale.ROOT);
+            if(raw.isEmpty()||raw.startsWith("#")||low.startsWith("javascript:")||low.startsWith("mailto:"))
+                return "رابط غير قابل للجلب";
+            if(raw.contains("?"))return "فيه query";
+            URI next; try{next=resolveAgainst(from,raw);}catch(Exception e){return "رابط غير صالح";}
+            if(next.getRawQuery()!=null)return "فيه query";
+            if(!sameOrigin(base,next))return "خارج الأصل";
+            String deny=exploreDenyToken(safePath(next));
+            return deny.isEmpty()?"":"مسار ممنوع: "+deny;
+        }
+        /** Candidate evidence for one fetched page: script sources,
+         *  literal candidates (<=40, sanitised), every rejected
+         *  candidate with its filter reason, cmapi errors with their
+         *  location, and whyNothing when the page produced none. */
+        String exploreDiagnosticsJson(Resp page,List<String[]> links){
+            List<String> scriptSources=new ArrayList<>(),literals=new ArrayList<>(),rejected=new ArrayList<>();
+            int accepted=0;
+            for(String[] l:links){
+                String cand=sanitiseCandidate(l[0]);
+                if(l[1].equals("script")&&!scriptSources.contains(cand))scriptSources.add(cand);
+                if((l[1].equals("script-literal")||l[1].equals("visible-literal")||l[1].equals("location"))
+                        &&!literals.contains(cand)&&literals.size()<40)literals.add(cand);
+                String reason=exploreRejectReason(page.uri,l[0]);
+                if(reason.isEmpty())accepted++;
+                else rejected.add("{\"candidate\":\""+jsonEsc(cand)+"\",\"kind\":\""+jsonEsc(l[1])
+                    +"\",\"reason\":\""+jsonEsc(reason)+"\"}");
+            }
+            String why=links.isEmpty()
+                ? "no link, script-source, script-literal or visible-filename candidates in page bytes"
+                : (accepted==0?"all candidates rejected by same-origin/no-query/denylist filters":"");
+            StringBuilder b=new StringBuilder();
+            b.append("\"scriptSources\":[");
+            for(int i=0;i<scriptSources.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(scriptSources.get(i))).append('"');}
+            b.append("],\"literalCandidates\":[");
+            for(int i=0;i<literals.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(literals.get(i))).append('"');}
+            b.append("],\"rejected\":[").append(String.join(",",rejected)).append(']');
+            b.append(",\"cmapiErrors\":").append(cmapiErrorsJson(page.body));
+            b.append(",\"whyNothing\":\"").append(jsonEsc(why)).append('"');
+            return b.toString();
+        }
+        /** cmapi errors are recorded as evidence only, never shown as a
+         *  router fault; location says script vs ordinary HTML. */
+        static List<String[]> cmapiErrors(String body){
+            List<String[]> out=new ArrayList<>(); if(body==null)return out;
+            List<String> scripts=new ArrayList<>();
+            Matcher sm=Pattern.compile("(?is)<script\\b[^>]*>(.*?)(?:</script>|$)").matcher(body);
+            while(sm.find())scripts.add(sm.group(1));
+            String[][] scopes={{"script",String.join("\n",scripts)},{"html",stripScriptStyle(body)}};
+            for(String[] scope:scopes){
+                Matcher m=Pattern.compile("(?i)\\b(WAN|WLAN|LAN|USB|VoIP|Firewall|[A-Za-z]{2,20})\\s+cmapi\\s+error\\b").matcher(scope[1]);
+                while(m.find()){
+                    String label=m.group(1);
+                    boolean seen=false;
+                    for(String[] e:out)if(e[0].equalsIgnoreCase(label)&&e[1].equals(scope[0]))seen=true;
+                    if(!seen)out.add(new String[]{label,scope[0]});
+                }
+            }
+            return out;
+        }
+        static String cmapiErrorsJson(String body){
+            List<String> out=new ArrayList<>();
+            for(String[] e:cmapiErrors(body))
+                out.add("{\"label\":\""+jsonEsc(e[0])+"\",\"location\":\""+jsonEsc(e[1])+"\"}");
+            return "["+String.join(",",out)+"]";
+        }
+        static int elementCount(String body){
+            return countMatches(body,"(?is)<(a|frame|iframe|script|form|table)\\b");
+        }
+        /** One GET retry with X-Requested-With for an empty or
+         *  cmapi-error page; records only whether the answer changed.
+         *  The probe body is never relied on for candidates. */
+        String xhrProbe(Resp page,URI referer,long start,long budgetMs){
+            boolean empty=page.body==null||page.body.trim().isEmpty();
+            if(!empty&&cmapiErrors(page.body).isEmpty())
+                return "{\"attempted\":false,\"status\":null,\"bytes\":null,\"elements\":null,\"changed\":false}";
+            if((System.nanoTime()-start)/1000000L>=budgetMs)
+                return "{\"attempted\":false,\"status\":null,\"bytes\":null,\"elements\":null,\"changed\":false,\"reason\":\"budget\"}";
+            long t0=System.nanoTime();
+            try{
+                Resp r=raw("GET",page.uri,null,referer,true);
+                int bytes=r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length;
+                recordRouterActivity("GET",page.uri,r.code,(System.nanoTime()-t0)/1000000L,bytes);
+                int elements=elementCount(r.body);
+                int origBytes=page.body==null?0:page.body.getBytes(StandardCharsets.UTF_8).length;
+                boolean changed=r.code!=page.code||bytes!=origBytes||elements!=elementCount(page.body)
+                    ||extractLinkDetails(r.body).size()!=extractLinkDetails(page.body).size();
+                return "{\"attempted\":true,\"status\":"+r.code+",\"bytes\":"+bytes
+                    +",\"elements\":"+elements+",\"changed\":"+changed+"}";
+            }catch(Exception e){
+                recordRouterActivity("GET",page.uri,0,(System.nanoTime()-t0)/1000000L,0);
+                return "{\"attempted\":true,\"status\":0,\"bytes\":0,\"elements\":0,\"changed\":false,\"error\":\""
+                    +jsonEsc(e.getClass().getSimpleName())+"\"}";
+            }
         }
         /** Each: {href, kind, visible text}. Candidates come only from
          *  the page the router returned: tag links in the RAW html
@@ -720,8 +829,21 @@ public final class RouterCore {
             for(String script:scripts){
                 Matcher lm=Pattern.compile("(?is)\\b(?:top|self|window|parent|document)?\\.?location(?:\\.href)?\\s*=\\s*[\"']([^\"']+)[\"']").matcher(script);
                 while(lm.find())addLinkCandidate(out,decodeEntities(lm.group(1)),"location","");
-                Matcher lit=Pattern.compile("[\"'](/[^\"'\\s<>]+\\.(?:lua|html|htm|asp|cgi|xml|json)(?:\\?[^\"'\\s<>]*)?)[\"']").matcher(script);
+                // Any quoted absolute path, plus relative/absolute
+                // filename literals (ZTE menus use .lp/.gch names such
+                // as home_t.lp, often without a leading slash).
+                Matcher abs=Pattern.compile("[\"'](/[^\"'\\s<>]{1,200})[\"']").matcher(script);
+                while(abs.find())if(abs.group(1).length()>1)
+                    addLinkCandidate(out,decodeEntities(abs.group(1)),"script-literal","");
+                Matcher lit=Pattern.compile("(?<![A-Za-z0-9_./-])((?:\\.{1,2}/|/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:lp|gch|lua|html|htm|asp|cgi|xml|json)(?:\\?[^\"'\\s<>]*)?)").matcher(script);
                 while(lit.find())addLinkCandidate(out,decodeEntities(lit.group(1)),"script-literal","");
+            }
+            // Filename tokens in visible text (home_t.lp literally
+            // appears in Ahmed's post-login page text).
+            if(raw.trim().startsWith("<")){
+                String vis=decodeEntities(stripScriptStyle(raw).replaceAll("(?is)<[^>]+>"," "));
+                Matcher vm=Pattern.compile("(?<![A-Za-z0-9_./-])((?:\\.{1,2}/|/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:lp|gch|lua|html|htm|asp|cgi|xml|json))").matcher(vis);
+                while(vm.find())addLinkCandidate(out,vm.group(1),"visible-literal","");
             }
             return out;
         }
@@ -807,7 +929,8 @@ public final class RouterCore {
             }
             return "["+String.join(",",out)+"]";
         }
-        static String pageJson(Resp r,int bytes){
+        static String pageJson(Resp r,int bytes){return pageJson(r,bytes,"");}
+        static String pageJson(Resp r,int bytes,String extraJson){
             String vis=visibleText(r.body); if(vis.length()>600)vis=vis.substring(0,600);
             int tables=countMatches(r.body,"(?is)<table\\b"),rows=countMatches(r.body,"(?is)<tr\\b");
             // Forms: action path (no query), method, field name/type only.
@@ -867,6 +990,7 @@ public final class RouterCore {
                 +",\"looksLike\":"+looksLikeJson(r.body,safePath(r.uri))
                 +",\"guessNote\":\"heuristic-from-labels\""
                 +dataPreview(r.body,r.contentType)
+                +(extraJson==null||extraJson.isEmpty()?"":","+extraJson)
                 +",\"textPreview\":\""+jsonEsc(vis)+"\"}";
         }
         static int countMatches(String s,String pat){int n=0;Matcher m=Pattern.compile(pat).matcher(s==null?"":s);while(m.find())n++;return n;}
