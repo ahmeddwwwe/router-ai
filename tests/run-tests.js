@@ -633,7 +633,7 @@ const uiChecks = [
   ["light text/card contrast >= 7", contrast(lightVars.text, lightVars.card) >= 7],
   ["light muted/card contrast >= 4.5", contrast(lightVars.muted, lightVars.card) >= 4.5],
   ["light muted/bg contrast >= 4.5", contrast(lightVars.muted, lightVars.bg) >= 4.5],
-  ["white on orange (large bold btn) >= 3", contrast("#ffffff", darkVars.orange) >= 3],
+  ["white on amber (large bold btn) >= 3", contrast("#ffffff", darkVars.amber) >= 3],
   /* Network / CSP posture: a strict script-src 'self' CSP could be added in
      HTML (out of scope here) because there are no inline scripts/handlers. */
   ["no external http URLs in assets", !/https?:\/\//.test(html + css + js)],
@@ -650,13 +650,13 @@ const uiChecks = [
   ["no hardcoded api key pattern", !/(sk-[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,})/.test(js + html)],
   ["api keys session-only in code", js.includes("sessionKeys") && !js.includes("state.apiKeys")],
   ["save() serializes secret-free", /localStorage\.setItem\(STORAGE_KEY, JSON\.stringify\(serializeState\(state\)\)\)/.test(js)],
-  ["per-key delete buttons", js.includes("data-key-delete")],
+  ["no api keys UI (local assistant)", !js.includes("data-key-delete") && !js.includes("keysSave")],
   ["save failure message", js.includes("فشل الحفظ المحلي")],
   ["chat cap + clear button", js.includes("MAX_CHAT") && js.includes("chatClear")],
   ["state recovery on load", js.includes("parseSavedState(localStorage.getItem")],
   /* Demo wiring */
   ["demo disclaimer in UI", js.includes("لا اتصال حقيقي") || html.includes("Demo")],
-  ["illustrative numbers tagged", (js.match(/أرقام توضيحية/g) || []).length >= 3],
+  ["demo labelled once, not repeated", (js.match(/أرقام توضيحية/g) || []).length <= 1 && html.includes("demoChip")],
   ["neutral demo device names", !js.includes("موبايل أحمد") && !js.includes("موبايل عمر")],
   ["H168N marked unconfirmed", js.includes("H168N") && js.includes("غير مؤكد")],
   ["label confirmation asked", js.includes("الملصق")],
@@ -671,9 +671,9 @@ const uiChecks = [
   ["backup is real JSON download", js.includes("new Blob") && js.includes("router-ai-backup.json")],
   ["schedule days/device/delete form", js.includes("data-sched-day") && js.includes("schedTarget") &&
     js.includes("data-sched-delete")],
-  ["mode factor/prioritize visible", js.includes("أولوية اللعب") && js.includes("modeEffect")],
-  ["quota cycle fields", js.includes("quotaElapsed") && js.includes("quotaCycle")],
-  ["quota reset clears daily", js.includes("state.quota.daily = []")],
+  ["example screen labelled, no dashboard demo", js.includes("مثال — أرقام للتوضيح بس") && !js.includes("حالة النت الآن")],
+  ["quota no invented cycle fields", !js.includes("quotaElapsed") && js.includes("manualQuota2")],
+  ["quota manual remaining local", js.includes("manualRemainingGB")],
   ["device limits internal form, no prompt", js.includes("limitSave") && !/\bprompt\s*\(/.test(js)],
   ["setup validates before save", js.indexOf("if (!isValidIp(ip))") <
     js.indexOf("state.router.ip = ip")],
@@ -717,7 +717,7 @@ const uiChecks = [
   ["bridge rejects non-private addresses", routerBridge.includes("isPrivateIpv4") &&
     routerBridge.includes("o[0]==192 && o[1]==168") &&
     routerBridge.includes("مش عنوان شبكة محلية")],
-  ["bridge stores only cert pins, never credentials", routerBridge.includes('getSharedPreferences("router-cert-pins"') && !/putString\([^)]*(pass|password|credential)/i.test(routerBridge) && !/FileOutputStream/.test(routerBridge)],
+  ["bridge stores only cert pins, never credentials", routerBridge.includes('getSharedPreferences("router-cert-pins"') && !/putString\([^)]*(pass|password|credential)/i.test(routerBridge) && (routerBridge.match(/FileOutputStream/g)||[]).length===3 && routerBridge.includes('new File(dir,"router-diagnostic.json")')],
   ["core https upgrade same host + TOFU pinning", routerBridge.includes("isHttpsUpgrade") && routerBridge.includes("spkiPin") && routerBridge.includes("pin mismatch")],
   ["bridge no config-changing endpoints", !/\/reboot|factory_reset|setValue|apply\.lua/i.test(routerBridge)],
   ["core evidence-driven token formula", routerBridge.includes("analyzeScripts") && routerBridge.includes("parseXmlToken") && routerBridge.includes("Proxy.NO_PROXY")],
@@ -748,7 +748,7 @@ const uiChecks = [
   ["manifest permissions subset of LAN set",
     permissions.every((p) => ["android.permission.ACCESS_NETWORK_STATE",
       "android.permission.ACCESS_WIFI_STATE",
-      "android.permission.INTERNET"].includes(p))],
+      "android.permission.INTERNET","android.permission.PACKAGE_USAGE_STATS"].includes(p))],
   ["manifest no camera/mic/contacts/sms", !/CAMERA|RECORD_AUDIO|READ_CONTACTS|READ_SMS|ACCESS_FINE_LOCATION/.test(manifest)],
   ["manifest exported only launcher activity",
     (manifest.match(/android:exported="true"/g) || []).length === 1],
@@ -866,12 +866,57 @@ for (const [name, ok] of [
   ["UI 2.2 type scale", css.includes("--fs-screen:1.5rem") && css.includes("--fs-card:1.1875rem") &&
     css.includes("--lh-body:1.7") && css.includes("--fs-label:.8125rem")],
   ["UI 2.2 two spacing vars", css.includes("--space-inner:16px") && css.includes("--space-card:24px")],
-  ["UI 2.2 home connect first", js.indexOf("اربط راوترك") < js.indexOf("حالة النت الآن") &&
+  ["UI 2.2 home connect first", js.indexOf("اربط راوترك") < js.indexOf("الباقة غير متاحة") &&
     js.includes("مش مربوط حقيقي لسه") && js.includes("demo-numbers")],
   ["tone cause+next+no-data", !routerCore.includes("رفضنا") && !routerCore.includes("حماية لبياناتك") &&
     routerCore.includes("الخطوة الجاية") && routerCore.includes("وما اتبعتش أي بيانات")],
   ["UI 2.2 journey steps+actions", js.includes('class="journey"') && js.includes("بيانات الملصق") &&
     js.includes('id="connBackBtn"') && js.includes('id="connCancelBtn"') && js.includes('id="connRetryBtn"')],
+]) scenario("static_text_checks", name, () => ok === true || "check failed");
+
+
+/* Diagnostic report: secret coverage extended to the export path. */
+scenario("diagnostic", "report strips password/token/hash/cookie/url-query", () => {
+  const hash = "a".repeat(64);
+  const rep = L.buildDiagnosticReport({
+    startedAt: "2026-12-25T10:00:00Z", verdict: "unknown-form",
+    detail: "password=hunter2secret token=tok12345 cookie=sess99 sessionid=abc123 " + hash +
+      " http://192.168.1.1/login?session=xyz&x=1 Frm_Username Frm_Password",
+    steps: [{ at: "2026-12-25T10:00:01Z", stage: "page", message: "وصلنا Frm_Username password=hunter2secret" }]
+  }, { appVersion: "2.5", build: "25", androidSdk: 34, deviceModel: "Redmi Note 12" });
+  const s = JSON.stringify(rep);
+  return !s.includes("hunter2secret") && !s.includes("tok12345") && !s.includes("sess99") &&
+    !s.includes(hash) && !s.includes("session=xyz") && !s.includes("?") &&
+    rep.attempt.verdict === "unknown-form" && rep.attempt.failedChecks.length === 1 &&
+    rep.attempt.fieldNames.includes("Frm_Username") && rep.device.androidSdk === 34 &&
+    rep.attempt.steps[0].at !== null || s;
+});
+scenario("diagnostic", "report with no attempt is honest", () => {
+  const rep = L.buildDiagnosticReport(null, {});
+  return rep.attempt.verdict === "no-attempt-yet" && rep.attempt.steps.length === 0 || JSON.stringify(rep);
+});
+for (const [name, ok] of [
+  ["diag button always in setup+more", js.includes('id="diagExportBtn"') && js.includes('id="diagExportBtn2"')],
+  ["diag failure prompt prominent", js.includes('id="diagFailPrompt"') && js.includes("صدّر التقرير دلوقتي")],
+  ["diag share via native ACTION_SEND", routerBridgeFile.includes("shareDiagnosticReport") &&
+    routerBridgeFile.includes("Intent.ACTION_SEND") && routerBridgeFile.includes("FLAG_GRANT_READ_URI_PERMISSION")],
+  ["diag provider manifest+paths", fs.readFileSync(path.join(root,"AndroidManifest.xml"),"utf8").includes("DiagnosticFileProvider") &&
+    fs.existsSync(path.join(root,"res","xml","file_paths.xml"))],
+]) scenario("static_text_checks", name, () => ok === true || "check failed");
+
+
+for (const [name, ok] of [
+  ["capture manual one-time core+bridge+ui", routerCore.includes("captureTo") &&
+    routerBridgeFile.includes("captureDiagnostic") && js.includes('id="captureBtn"') && js.includes('id="captureFailBtn"')],
+  ["quota unavailable + manual local", js.includes("الباقة غير متاحة") && js.includes("manualRemainingGB")],
+  ["block removed", !js.includes("data-block=") && js.includes("الحظر مش متاح في التطبيق لسه")],
+  ["status dot sentence folded details", js.includes("status-dot") && js.includes("تفاصيل الحالة")],
+  ["assistant local no key answers app", js.includes("مساعد محلي بقواعد") && js.includes("مفيش مفتاح مطلوب")],
+  ["actions fast+deep separate", fs.existsSync(path.join(root,".github","workflows","tests.yml")) &&
+    fs.readFileSync(path.join(root,".github","workflows","tests.yml"),"utf8").includes("run-deep-tests")],
+  ["changelog present", fs.existsSync(path.join(root,"CHANGELOG.md"))],
+  ["quota WE not other carrier", js.includes("باقة WE") && js.includes("My WE") && !/orange|أورنج/i.test(js+css)],
+  ["quota device-measured labelled", js.includes("مقاس على الجهاز ده") && routerBridgeFile.includes("NetworkStatsManager") && js.includes("الوصول لبيانات الاستخدام")],
 ]) scenario("static_text_checks", name, () => ok === true || "check failed");
 
 /* ---- Report ----

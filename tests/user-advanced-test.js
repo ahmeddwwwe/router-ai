@@ -9,7 +9,7 @@ const java=fs.readFileSync(path.join(root,'src/com/ahmed/routerai/RouterCore.jav
 let pass=0,fail=0;const notes=[];
 function check(name,ok,note){if(ok)pass++;else{fail++;notes.push(name+(note?': '+note:''));}}
 // Navigation / screens
-for(const s of ['home','devices','quota','assistant','more']){
+for(const s of ['home','devices','quota','example','more']){
   check('screen '+s,html.includes('id="screen-'+s+'"')&&html.includes('data-screen="'+s+'"'));
 }
 check('aria-current nav',js.includes('aria-current'));
@@ -80,16 +80,16 @@ check('gateway allowlist UI',js.includes('RouterNative.isAllowedGateway'));
 check('canExport UI',js.includes('RouterNative.canExport'));
 check('empty credentials first',js.includes('محتاجين بيانات الدخول الأول'));
 check('rejected tone soft',js.includes('ما كملناش المحاولة — وده لحمايتك'));
-check('assistant local rules',js.includes('المساعد — قواعد محلية'));
+check('assistant removed, example instead',html.includes('screen-example')&&!html.includes('screen-assistant'));
 check('bdi isolation',css.includes('bdi{unicode-bidi:isolate}')&&js.includes('<bdi dir="ltr">'));
 check('badge nowrap',css.includes('white-space:nowrap'));
 check('stat clamp',css.includes('clamp(.95rem,4.6vw,1.25rem)'));
 check('2.2 type scale',css.includes('--fs-screen')&&css.includes('--lh-body:1.7'));
 check('2.2 two spacing vars',css.includes('--space-inner')&&css.includes('--space-card'));
-check('2.2 home connect before demo numbers',js.indexOf('اربط راوترك')<js.indexOf('حالة النت الآن'));
+check('home connect first, demo only in example',js.indexOf('اربط راوترك')<js.indexOf('مثال — أرقام للتوضيح بس')&&!js.includes('حالة النت الآن'));
 check('2.2 journey back cancel retry',js.includes('connBackBtn')&&js.includes('connCancelBtn')&&js.includes('connRetryBtn'));
 check('2.2 demo numbers smaller',css.includes('.demo-numbers .stat .v'));
-check('2.4 connect hero before stranger slot',js.indexOf('connect-hero')<js.indexOf('strangerSlot')&&js.indexOf('strangerSlot')<js.indexOf('حالة النت الآن'));
+check('2.4 connect hero before stranger slot',js.indexOf('connect-hero')<js.indexOf('strangerSlot')&&js.indexOf('strangerSlot')<js.indexOf('الباقة غير متاحة'));
 check('2.4 stranger compact summary',html.includes('alert-compact')&&html.includes('strangerToggle')&&html.includes('aria-expanded="false"')&&html.includes('alert-chevron'));
 check('2.4 stranger details collapsed',html.includes('id="strangerDetails" class="alert-details hidden"'));
 check('2.4 stranger moved into slot',js.includes('slot.appendChild(alertEl)'));
