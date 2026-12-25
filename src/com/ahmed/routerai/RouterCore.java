@@ -89,6 +89,71 @@ public final class RouterCore {
         catch (Exception e) { steps.add("تعذر بدء المحاولة."); return new Result("error", steps, "ما اتبعتش أي بيانات."); }
     }
 
+    /** Manual one-time capture: GET page+scripts+token only, never POST,
+     * never a password. Returns sanitised JSON (no token/password values). */
+    public static String capture(String ip, Listener listener) {
+        String host=ip==null?"":ip.trim();
+        List<String> steps=new ArrayList<>();
+        if(!isPrivateIpv4(host)||!isAllowedGateway(host))
+            return captureJson(host,"","rejected",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),"");
+        try{ return captureTo(new URI("http://"+host+"/"),listener,null); }
+        catch(Exception e){ steps.add("تعذر بدء الالتقاط."); return captureJson(host,"","error",steps,java.util.Collections.emptyList(),"",java.util.Collections.emptyList(),""); }
+    }
+    static String captureTo(URI base, Listener listener, Transport transport) {
+        List<String> steps=new ArrayList<>();
+        Session s=new Session(base,"","",listener,steps,transport);
+        String firmware="",status="error",tokenStruct="",htmlSan="";
+        List<String> fields=new ArrayList<>(),snips=new ArrayList<>();
+        try{
+            s.stage("capture","التقاط يدوي مرة واحدة: قراءة بس، من غير كلمة مرور ومن غير إرسال دخول.");
+            Resp page=s.request("GET",base,null,null,false);
+            firmware=titleOf(page.body); status="HTTP "+page.code;
+            steps.add(s.diagnostics(page,null));
+            Form form=chooseForm(page.body);
+            if(form!=null) for(Field f:form.fields) fields.add(f.name+":"+f.type);
+            htmlSan=sanitizeCaptureHtml(page.body);
+            String scripts=s.fetchScripts(page);
+            snips=fixtureSnippets(s.inlineScripts);
+            if(scripts!=null){
+                ScriptEvidence ev=analyzeScripts(scripts,form);
+                steps.add("أدلة السكريبتات: "+ev.summary()+".");
+                if(ev.tokenEndpoint!=null){
+                    URI tokUri=resolveAgainst(page.uri,ev.tokenEndpoint);
+                    if(sameOrigin(s.base,tokUri)){
+                        Resp tok=s.request("GET",tokUri,null,page.uri,true);
+                        List<String> tags=new ArrayList<>();
+                        Matcher tm=Pattern.compile("<([A-Za-z_][\\w.-]*)[ >]").matcher(tok.body==null?"":tok.body);
+                        while(tm.find()&&tags.size()<20) if(!tags.contains(tm.group(1))) tags.add(tm.group(1));
+                        tokenStruct="HTTP "+tok.code+" elements="+String.join(",",tags)+" value=<redacted>";
+                        steps.add("رد التوكن: "+tokenStruct+".");
+                    }
+                }
+            }
+        }catch(Exception e){ steps.add("وقف الالتقاط: "+e.getClass().getSimpleName()+". ما اتبعتش أي بيانات دخول."); }
+        return captureJson(base.getHost(),firmware,status,steps,fields,tokenStruct,snips,htmlSan);
+    }
+    static String sanitizeCaptureHtml(String html){
+        if(html==null)return "";
+        String s=html.replaceAll("(?i)(value\\s*=\\s*)\"[^\"]*\"","$1\"\"");
+        s=s.replaceAll("(?i)(value\\s*=\\s*)'[^']*'","$1''");
+        s=redactStructuralLiterals(s);
+        s=s.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|token|secret)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
+        s=s.replaceAll("[\"'][A-Za-z0-9+/=_-]{32,}[\"']","'[REDACTED-LONG]'");
+        s=s.replaceAll("\\?[^\\s\"']*","?[REDACTED-QUERY]");
+        return s.length()>60000?s.substring(0,60000):s;
+    }
+    static String jsonEsc(String s){return s==null?"":s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","");}
+    static String captureJson(String host,String fw,String status,List<String> steps,List<String> fields,String token,List<String> snips,String html){
+        StringBuilder b=new StringBuilder();
+        b.append("{\"capture\":\"manual-one-time\",\"date\":\"").append(java.time.Instant.now()).append("\"");
+        b.append(",\"host\":\"").append(jsonEsc(host)).append("\",\"firmware\":\"").append(jsonEsc(fw)).append("\"");
+        b.append(",\"status\":\"").append(jsonEsc(status)).append("\",\"token\":\"").append(jsonEsc(token)).append("\"");
+        b.append(",\"fields\":["); for(int i=0;i<fields.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(fields.get(i))).append('"');} b.append(']');
+        b.append(",\"steps\":["); for(int i=0;i<steps.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(steps.get(i))).append('"');} b.append(']');
+        b.append(",\"scriptSnippets\":["); for(int i=0;i<snips.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(snips.get(i))).append('"');} b.append(']');
+        b.append(",\"htmlSanitized\":\"").append(jsonEsc(html)).append("\"}");
+        return b.toString();
+    }
     interface Transport { Resp execute(String method, URI uri, byte[] body, URI referer, boolean xhr, CookieJar jar, Session session) throws Exception; }
     static Result connectTo(URI base, String user, String pass, Listener listener, Transport transport) {
         List<String> steps = new ArrayList<>();

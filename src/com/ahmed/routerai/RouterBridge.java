@@ -1,6 +1,14 @@
 package com.ahmed.routerai;
 
 import android.content.Context;
+import android.content.Intent;
+import android.app.AppOpsManager;
+import android.app.usage.NetworkStats;
+import android.app.usage.NetworkStatsManager;
+import android.os.Process;
+import android.provider.Settings;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
 import android.net.ConnectivityManager;
@@ -70,6 +78,40 @@ public class RouterBridge {
      * The UI asks first instead of offering a button that always fails. */
     @JavascriptInterface public boolean canExport(){ return Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q; }
     @JavascriptInterface public String lastExportError(){ return lastExportError; }
+    @JavascriptInterface public String appVersion(){
+        try{return context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName;}
+        catch(Exception e){return "unknown";}
+    }
+    @JavascriptInterface public long buildCode(){
+        try{return context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();}
+        catch(Exception e){return -1;}
+    }
+    @JavascriptInterface public int androidSdk(){ return Build.VERSION.SDK_INT; }
+    @JavascriptInterface public String deviceModel(){ return Build.MANUFACTURER+" "+Build.MODEL; }
+    /** Share-sheet export only: redact, assert, cache file, ACTION_SEND.
+     * No upload, no network, no embedded key. */
+    @JavascriptInterface public boolean shareDiagnosticReport(String payload){
+        lastExportError="";
+        try{
+            payload=redactExport(payload);
+            if(payload==null||payload.length()>262144){lastExportError="payload-empty-or-too-large";return false;}
+            if(!assertNoSecrets(payload)){lastExportError="secret-pattern-detected-export-refused";return false;}
+            File dir=new File(context.getCacheDir(),"diagnostics");
+            if(!dir.exists()&&!dir.mkdirs()){lastExportError="cache-dir-failed";return false;}
+            File f=new File(dir,"router-diagnostic.json");
+            try(FileOutputStream os=new FileOutputStream(f)){os.write(payload.getBytes(StandardCharsets.UTF_8));}
+            Uri uri=Uri.parse("content://"+context.getPackageName()+".fileprovider/diagnostics/router-diagnostic.json");
+            Intent send=new Intent(Intent.ACTION_SEND);
+            send.setType("application/json");
+            send.putExtra(Intent.EXTRA_STREAM,uri);
+            send.putExtra(Intent.EXTRA_SUBJECT,"تقرير تشخيصي — راوتري الذكي");
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser=Intent.createChooser(send,"ابعت التقرير التشخيصي");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(chooser);
+            return true;
+        }catch(Exception e){lastExportError=e.getClass().getSimpleName();return false;}
+    }
     @JavascriptInterface public boolean saveExport(String payload){
         lastExportError="";
         try{
@@ -132,11 +174,48 @@ public class RouterBridge {
           } finally { CONNECT_GUARD.set(false); }
         }}).start();
     }
+    @JavascriptInterface public void captureDiagnostic(final String ip){
+        new Thread(new Runnable(){@Override public void run(){
+            String json;
+            try{ json=RouterCore.capture(ip,new RouterCore.Listener(){
+                @Override public void stage(String s,String m){deliverStage(s,m);} }); }
+            catch(Exception e){ json="{\"capture\":\"error\"}"; }
+            final String js="window.__routerCapture && window.__routerCapture("+JSONObject.quote(json)+");";
+            webView.post(new Runnable(){@Override public void run(){webView.evaluateJavascript(js,null);}});
+        }}).start();
+    }
+    @JavascriptInterface public boolean hasUsageAccess(){
+        try{
+            AppOpsManager ops=(AppOpsManager)context.getSystemService(Context.APP_OPS_SERVICE);
+            int mode=ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,Process.myUid(),context.getPackageName());
+            return mode==AppOpsManager.MODE_ALLOWED;
+        }catch(Exception e){return false;}
+    }
+    @JavascriptInterface public void openUsageAccessSettings(){
+        try{ Intent i=new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(i); }catch(Exception ignored){}
+    }
+    /** Wi-Fi bytes measured on THIS phone only (NetworkStatsManager).
+     * Not the WE account total and not router counters. -1 = no access. */
+    @JavascriptInterface public long wifiBytesMeasuredOnDevice(long days){
+        if(!hasUsageAccess())return -1;
+        try{
+            NetworkStatsManager nsm=(NetworkStatsManager)context.getSystemService(Context.NETWORK_STATS_SERVICE);
+            long end=System.currentTimeMillis(), start=end-Math.max(1,days)*86400000L;
+            NetworkStats.Bucket b=nsm.querySummaryForDevice(android.net.ConnectivityManager.TYPE_WIFI,null,start,end);
+            return b==null?-1:b.getRxBytes()+b.getTxBytes();
+        }catch(Exception e){return -1;}
+    }
+    @JavascriptInterface public boolean openMyWe(){
+        try{ Intent i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://my.te.eg/"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(i); return true; }
+        catch(Exception e){return false;}
+    }
     // Defense in depth: JS already sanitizes, but native export never
     // writes known secret patterns verbatim to Downloads.
     static boolean assertNoSecrets(String payload){
         if(payload==null)return false;
-        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}).*");
+        return !payload.matches("(?s).*(?i)(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\b[0-9a-f]{64}\\b|https?://[^\\s\"?]+\\?[^\\s\"]+|(?:password|passwd|pwd|token|secret|cookie|session(?:id)?|frm_password|fakepaspassword)\\s*[:=]\\s*(?!<redacted>)[^\\s\",}]+).*");
     }
     static String redactExport(String payload){
         if(payload==null)return null;
@@ -145,6 +224,9 @@ public class RouterBridge {
         out=out.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}","$1<redacted>");
         out=out.replaceAll("(?i)(\"(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)\"\\s*:\\s*\")[^\"]*(\")","$1<redacted>$2");
         out=out.replaceAll("(?i)((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\\s*[:=]\\s*)\\S+","$1<redacted>");
+        out=out.replaceAll("(?i)(https?://[^\\s\"?]+)\\?[^\\s\"]*","$1");
+        out=out.replaceAll("(?i)\\b[0-9a-f]{64}\\b","<redacted-hash>");
+        out=out.replaceAll("(?i)((?:cookie|session(?:id)?|_sessiontoken)\\s*[:=]\\s*)\\S+","$1<redacted>");
         return out;
     }
     private void deliverStage(String stage,String message){
