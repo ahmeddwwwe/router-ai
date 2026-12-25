@@ -19,7 +19,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * راوتري الذكي — Demo build.
+ * راوتر الذكي — Demo build.
  * The whole UI lives in local assets (HTML/CSS/JS) and Demo mode is fully
  * offline. Navigation/resource loads outside file:///android_asset/ are
  * blocked here. The only network path is RouterBridge: an optional,

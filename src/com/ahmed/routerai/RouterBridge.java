@@ -104,7 +104,7 @@ public class RouterBridge {
             Intent send=new Intent(Intent.ACTION_SEND);
             send.setType("application/json");
             send.putExtra(Intent.EXTRA_STREAM,uri);
-            send.putExtra(Intent.EXTRA_SUBJECT,"تقرير تشخيصي — راوتري الذكي");
+            send.putExtra(Intent.EXTRA_SUBJECT,"تقرير تشخيصي — راوتر الذكي");
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             Intent chooser=Intent.createChooser(send,"ابعت التقرير التشخيصي");
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_GRANT_READ_URI_PERMISSION);
