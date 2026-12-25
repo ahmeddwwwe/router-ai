@@ -497,7 +497,7 @@ const CAPABILITIES = [
 
 /* ---------- Persisted-state schema, recovery, secret stripping ---------- */
 const STATE_VERSION = 2;
-const MAX_CHAT = 100, MAX_LOG = 100, MAX_DEVICES = 200, MAX_SCHEDULES = 50;
+const MAX_CHAT = 100, MAX_LOG = 100, MAX_ACTIVITY = 500, MAX_DEVICES = 200, MAX_SCHEDULES = 50;
 const DNS_KEYS = ["isp", "opendns-family", "cloudflare-family", "google"];
 const SECRET_KEY_RE = /(api[-_]?keys?|password|passwd|secret|token|pppoe)/i;
 
@@ -525,7 +525,7 @@ function defaultState() {
       { id: "s1", label: "قطع النت عن الموبايل الثانوي ليلًا", days: [0,1,2,3,4,5,6], startMin: 23*60, endMin: 6*60, enabled: true, target: "d4" },
       { id: "s2", label: "وضع توفير وقت الذروة", days: [5,6], startMin: 20*60, endMin: 23*60, enabled: false, target: "all" }
     ],
-    log: [], chat: []
+    log: [], chat: [], activity: { entries: [], dropped: 0 }
   };
 }
 
@@ -535,6 +535,20 @@ const numIn = (v, lo, hi) => (isNum(v) && v >= lo && v <= hi ? v : null);
 /* Repair-or-default every field. Corrupt/old/partial saved state can never
    crash the UI or resurrect secrets: unknown keys are dropped, apiKeys and
    passwords from older builds are discarded, arrays are capped. */
+function cleanActivityText(v,limit){return stripDiagnosticSecrets(v==null?"":v).replace(/\b[0-9a-f]{64}\b/gi,"<redacted-hash>").slice(0,limit||300);}
+function cleanActivityPath(v){try{const u=new URL(String(v||""),location.href);return u.pathname.slice(0,500);}catch(e){return String(v||"").split(/[?#]/)[0].slice(0,500);}}
+function appendActivity(activity,entry){
+  const a=activity&&Array.isArray(activity.entries)?activity:{entries:[],dropped:0};
+  const e=entry||{};
+  a.entries.push({at:e.at||new Date().toISOString(),type:cleanActivityText(e.type||"event",40),
+    label:cleanActivityText(e.label||"",300),detail:cleanActivityText(e.detail||"",1000),
+    path:cleanActivityPath(e.path||""),method:cleanActivityText(e.method||"",10),
+    status:Number.isInteger(e.status)?e.status:null,
+    durationMs:isNum(e.durationMs)?Math.max(0,Math.round(e.durationMs)):null,
+    bytes:isNum(e.bytes)?Math.max(0,Math.round(e.bytes)):null});
+  while(a.entries.length>MAX_ACTIVITY){a.entries.shift();a.dropped=(a.dropped||0)+1;}
+  return a;
+}
 function sanitizeState(raw) {
   const d = defaultState();
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return d;
@@ -625,6 +639,17 @@ function sanitizeState(raw) {
       .map((l) => ({ at: str(l.at, 40) || new Date(0).toISOString(),
         text: redactSecrets(l.text).slice(0, 300) }));
   }
+  if (raw.activity && typeof raw.activity === "object") {
+    const entries = Array.isArray(raw.activity.entries) ? raw.activity.entries : [];
+    out.activity.entries = entries.slice(-MAX_ACTIVITY).filter((e)=>e&&typeof e==="object").map((e)=>({
+      at:str(e.at,40)||new Date(0).toISOString(), type:cleanActivityText(e.type||"event",40),
+      label:cleanActivityText(e.label||"",300), detail:cleanActivityText(e.detail||"",1000),
+      path:cleanActivityPath(e.path||""), method:cleanActivityText(e.method||"",10),
+      status:Number.isInteger(e.status)?e.status:null,
+      durationMs:isNum(e.durationMs)?Math.max(0,Math.round(e.durationMs)):null,
+      bytes:isNum(e.bytes)?Math.max(0,Math.round(e.bytes)):null }));
+    out.activity.dropped = Math.max(0, Math.floor(isNum(raw.activity.dropped)?raw.activity.dropped:0)) + Math.max(0, entries.length-MAX_ACTIVITY);
+  }
   /* Chat is session-only: user text may contain pasted secrets, so it is
      never restored from storage and never serialized/exported. */
   out.chat = [];
@@ -656,7 +681,7 @@ function redactSecrets(text) {
     .replace(/(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})/g, "<redacted>")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
     .replace(/("(?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword)"\s*:\s*")[^"]*(")/gi, "$1<redacted>$2")
-    .replace(/((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\s*[:=]\s*)\S+/gi, "$1<redacted>");
+    .replace(/((?:password|passwd|pwd|api[-_ ]?key|access[-_ ]?token|token|secret|cookie|session|frm_password|fakepaspassword|باسورد|كلمة المرور)\s*[:=]\s*)(?!(?:password|text|hidden|radio|checkbox|submit|button)(?:[,.\s]|$))\S+/gi, "$1<redacted>");
 }
 
 /* Diagnostic report: names/steps/verdict only. Every string passes the
@@ -667,17 +692,41 @@ function stripDiagnosticSecrets(text) {
     .replace(/\b[0-9a-f]{64}\b/gi, "<redacted-hash>")
     .replace(/((?:cookie|session(?:id)?|_sessiontoken)\s*[:=]\s*)\S+/gi, "$1<redacted>");
 }
+/* Final native steps are the complete ordered screen list; stage
+   callbacks are a timed subset. Merge so export loses neither. */
+function mergeDiagnosticSteps(stageSteps, finalSteps) {
+  const timed = Array.isArray(stageSteps) ? stageSteps : [];
+  const finals = Array.isArray(finalSteps) ? finalSteps : [];
+  if (!finals.length) return timed.slice();
+  let cursor = 0;
+  return finals.map((step) => {
+    const message = typeof step === "string" ? step : (step && step.message) || "";
+    let hit = null;
+    for (let i = cursor; i < timed.length; i++) {
+      const t = timed[i];
+      if (t && typeof t.message === "string" && t.message === message) { hit = t; cursor = i + 1; break; }
+    }
+    return hit ? { at: hit.at || null, stage: hit.stage || "", message }
+      : (typeof step === "string" ? { at: null, stage: "", message } : step);
+  });
+}
 function buildDiagnosticReport(attempt, meta) {
   const a = attempt || {}, m = meta || {};
-  const clean = (v) => stripDiagnosticSecrets(v == null ? "" : v).slice(0, 2000);
+  const clean = (v, limit) => stripDiagnosticSecrets(v == null ? "" : v).slice(0, limit || 2000);
   const steps = (Array.isArray(a.steps) ? a.steps : []).map((s) =>
     typeof s === "string" ? { at: null, message: clean(s) }
-      : { at: s.at || null, stage: clean(s.stage || ""), message: clean(s.message || "") });
+      : { at: s.at || null, stage: clean(s.stage || ""), message: clean(s.message || "", 20000) });
   const verdict = clean(a.verdict || "no-attempt-yet");
   const detail = clean(a.detail || "");
   const knownFields = ["Frm_Username","Frm_Password","FakePasPassword","Username","Password","action","_sessionTOKEN","IF_LogOff"];
   const hay = steps.map((s) => s.message).join(" ") + " " + detail;
-  const fieldNames = knownFields.filter((f) => hay.includes(f));
+  // The form's own field list (name:type, ...) from diagnostics is
+  // authoritative — including dynamic names a known-list would miss.
+  const fieldNames = [];
+  const seg = hay.match(/حقول:\s*([^.]+)\./);
+  if (seg) for (const mm of seg[1].matchAll(/([A-Za-z_][\w.-]*):(?:hidden|text|password|radio|checkbox|submit|button|email|number|tel|search|url|date|time|file|image|reset)\b/g))
+    if (!fieldNames.includes(mm[1])) fieldNames.push(mm[1]);
+  if (!fieldNames.length) for (const f of knownFields) if (hay.includes(f)) fieldNames.push(f);
   const failedChecks = verdict === "login-ok" ? [] :
     [{ check: verdict, reason: detail || (steps.length ? steps[steps.length-1].message : "لا محاولة بعد") }];
   return {
@@ -686,6 +735,10 @@ function buildDiagnosticReport(attempt, meta) {
     device: { androidSdk: m.androidSdk || null, model: clean(m.deviceModel || "unknown") },
     attempt: { startedAt: a.startedAt || null, finishedAt: a.finishedAt || null,
       verdict, detail, steps, failedChecks, fieldNames },
+    activityLog: (() => { const src=(m.activity&&Array.isArray(m.activity.entries))?m.activity:(a.activity||{entries:[],dropped:0});
+      const all=Array.isArray(src.entries)?src.entries:[];
+      const kept=all.slice(-MAX_ACTIVITY).map((e)=>({at:e.at||null,type:clean(e.type||"event"),label:clean(e.label||""),detail:clean(e.detail||"",1000),path:cleanActivityPath(e.path||""),method:clean(e.method||""),status:Number.isInteger(e.status)?e.status:null,durationMs:isNum(e.durationMs)?Math.round(e.durationMs):null,bytes:isNum(e.bytes)?Math.round(e.bytes):null}));
+      return {cap:MAX_ACTIVITY,count:kept.length,dropped:Math.max(0,Math.floor(isNum(src.dropped)?src.dropped:0))+Math.max(0,all.length-MAX_ACTIVITY),entries:kept}; })(),
     note: "لا كلمة مرور ولا توكن ولا هاش ولا كوكي ولا رابط بباراميترات في هذا التقرير"
   };
 }
@@ -728,7 +781,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateQuotaInput, validateDeviceQuotaInput, pickProvider, strangerDecision,
     diagnoseSlow, formatGB, formatMbps, CAPABILITIES, clamp, isNum,
     defaultState, sanitizeState, parseSavedState, serializeState,
-    generateDemoPassword, redactSecrets, buildDiagnosticReport, stripDiagnosticSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
+    generateDemoPassword, redactSecrets, appendActivity, MAX_ACTIVITY, buildDiagnosticReport, mergeDiagnosticSteps, stripDiagnosticSecrets, STATE_VERSION, MAX_CHAT, DNS_KEYS
   };
 }
 
@@ -776,6 +829,10 @@ if (typeof document !== "undefined") {
     state.log = state.log.slice(0, MAX_LOG);
     save();
   }
+  function recordActivity(type,label,detail,extra){
+    try{ state.activity=appendActivity(state.activity,Object.assign({type,label,detail:detail||""},extra||{})); save(); }catch(e){}
+  }
+  window.__recordActivity=recordActivity;
   let toastTimer = null;
   function toast(msg) {
     const t = $("#toast");
@@ -868,6 +925,24 @@ if (typeof document !== "undefined") {
     window.scrollTo(0, scrollY);
   }
 
+  recordActivity("app-open","فتح التطبيق","الإصدار "+((window.RouterNative&&RouterNative.appVersion)?RouterNative.appVersion():"غير معروف"));
+  document.addEventListener("click",(e)=>{
+    const el=e.target&&e.target.closest?e.target.closest("button,a,[role=button],input[type=checkbox],input[type=radio],select"):null;
+    if(!el)return;
+    const label=(el.getAttribute("aria-label")||el.innerText||el.value||el.id||el.tagName||"عنصر تحكم").trim().replace(/\s+/g," ").slice(0,200);
+    recordActivity("control",label,"استخدام عنصر تحكم");
+  },true);
+  document.addEventListener("change",(e)=>{
+    const el=e.target; if(!el||!el.tagName)return;
+    const name=el.getAttribute("aria-label")||el.name||el.id||el.tagName;
+    const filled=el.type==="checkbox"||el.type==="radio" ? "اتغيرت حالته" : (el.value?"اتملى":"اتفضى");
+    recordActivity("setting",name,"حقل "+filled+" (من غير القيمة)");
+  },true);
+  document.addEventListener("input",(e)=>{
+    const el=e.target; if(!el||el.type!=="password")return;
+    if(el.dataset.activityFilled!=="1"&&el.value){el.dataset.activityFilled="1";recordActivity("field",el.getAttribute("aria-label")||el.name||el.id||"حقل كلمة مرور","حقل اتملى (من غير القيمة)");}
+    if(!el.value)el.dataset.activityFilled="";
+  },true);
   const live = { down: 42.6, up: 8.3, signal: 86, ping: 24, jitter: 6 };
   setInterval(() => {
     live.down = clamp(live.down + (Math.random() - 0.5) * 14, 4, 92);
@@ -1629,7 +1704,7 @@ if (typeof document !== "undefined") {
     };
     window.__diagAttempt = window.__diagAttempt || { startedAt: null, steps: [] };
     const shareDiagnostic = () => {
-      const meta = { appVersion: "unknown", build: "unknown", androidSdk: null, deviceModel: "unknown" };
+      recordActivity("export","صدّر التقرير","بدء تصدير التقرير التشخيصي"); const meta = { activity: state.activity, appVersion: "unknown", build: "unknown", androidSdk: null, deviceModel: "unknown" };
       try { if (window.RouterNative && RouterNative.appVersion) meta.appVersion = RouterNative.appVersion(); } catch (e) {}
       try { if (window.RouterNative && RouterNative.buildCode) meta.build = String(RouterNative.buildCode()); } catch (e) {}
       try { if (window.RouterNative && RouterNative.androidSdk) meta.androidSdk = RouterNative.androidSdk(); } catch (e) {}
@@ -1649,7 +1724,7 @@ if (typeof document !== "undefined") {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (e) { toast("ما قدرناش نصدّر التقرير: " + (e && e.message ? e.message : "غير معروف")); }
     };
-    window.__routerCapture = (json) => {
+    window.__routerCapture = (json) => { recordActivity("capture","التقاط يدوي","اكتمل الالتقاط واتجهز للمشاركة");
       try { if (window.RouterNative && RouterNative.shareDiagnosticReport) RouterNative.shareDiagnosticReport(json); }
       catch (e) { toast("ما قدرناش نشارك الالتقاط"); }
     };
@@ -1659,7 +1734,7 @@ if (typeof document !== "undefined") {
         const ip = $("#routerIp").value.trim();
         if (!await confirmAction("التقاط يدوي مرة واحدة؟",
           "هنقرا صفحة الراوتر وسكريبتاتها ورد التوكن بس، من غير كلمة مرور ومن غير إرسال دخول، وهنجهز JSON منقى للمشاركة.")) return;
-        if (window.RouterNative && RouterNative.captureDiagnostic) RouterNative.captureDiagnostic(ip);
+        recordActivity("capture","التقاط يدوي مرة واحدة","بدء الالتقاط"); if (window.RouterNative && RouterNative.captureDiagnostic) RouterNative.captureDiagnostic(ip);
         else toast("الالتقاط متاح من تطبيق أندرويد بس");
       };
     });
@@ -1690,14 +1765,14 @@ if (typeof document !== "undefined") {
       };
       window.__diagAttempt = { startedAt: window.__diagAttempt.startedAt,
         finishedAt: new Date().toISOString(), verdict: res && res.verdict, detail,
-        steps: window.__diagAttempt.steps.length ? window.__diagAttempt.steps : steps };
+        steps: mergeDiagnosticSteps(window.__diagAttempt.steps, steps) };
       if (res && res.verdict === "login-ok") window.__realSession = true;
       const failPrompt = $("#diagFailPrompt");
       if (failPrompt) failPrompt.classList.toggle("hidden", !res || res.verdict === "login-ok");
       r.textContent = detail || steps[steps.length - 1] || "";
       const det = $("#connDetails"); if (det) det.textContent = steps.join(" ");
       const st = $("#connStage"); if (st) st.textContent = "المرحلة: خلصت المحاولة";
-      logAction("محاولة ربط حقيقي: " + ((res && res.verdict) || "غير معروف"));
+      recordActivity("attempt","محاولة ربط",(res&&res.verdict||"غير معروف")+" — "+detail); if(res&&Array.isArray(res.routerActivity)) res.routerActivity.forEach((e)=>recordActivity("router",e.method+" "+e.path,"تفاعل مع الراوتر",e)); logAction("محاولة ربط حقيقي: " + ((res && res.verdict) || "غير معروف"));
       await showNoticeDialog(titles[res && res.verdict] || "نتيجة محاولة الربط",
         (detail ? detail + "\n\n" : "") +
         (steps.length ? "اللي حصل بالترتيب:\n" + steps.map((x) => "• " + x).join("\n") : ""));
@@ -1988,6 +2063,8 @@ if (typeof document !== "undefined") {
   let currentScreen = "home";
   function selectScreen(name) {
     currentScreen = name;
+    const btn=document.querySelector('.bottomnav button[data-screen="'+name+'"]');
+    recordActivity("screen",(btn&&(btn.innerText||btn.getAttribute("aria-label"))||name).trim(),"فتح شاشة");
     $$(".bottomnav button").forEach((x) => {
       const active = x.dataset.screen === name;
       x.classList.toggle("active", active);
