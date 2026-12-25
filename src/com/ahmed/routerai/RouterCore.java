@@ -301,7 +301,7 @@ public final class RouterCore {
         URI base; final String user; final String pass; final Listener listener; final List<String> steps;
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
         final Transport transport; boolean postSubmitted=false; String inlineScripts="";
-        boolean pageFetched=false; boolean scriptsReserveStopped=false;
+        boolean pageFetched=false; boolean scriptsReserveStopped=false; String postRedirectLocation="";
         final String attemptId=currentAttemptId;
         final List<Field> formFields=new ArrayList<>(); final List<Field> sentFields=new ArrayList<>();
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
@@ -358,6 +358,7 @@ public final class RouterCore {
             for(int hop=0;hop<6;hop++){
                 if(!(r.code==301||r.code==302||r.code==303||r.code==307||r.code==308)) return r;
                 if(r.location==null||r.location.trim().isEmpty()) return r;
+                if(hop==0&&"POST".equals(method)&&r.code==302) postRedirectLocation=r.location.trim();
                 URI next=resolveAgainst(uri,r.location.trim());
                 if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فوقفنا عند النقطة دي وما كملناش التحويل، وما اتبعتش أي بيانات دخول."); throw new SecurityException("redirect leaves router origin");}
                 if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),base.getPath()==null||base.getPath().isEmpty()?"/":base.getPath(),null,null);}
@@ -523,12 +524,12 @@ public final class RouterCore {
             return b.append(']').toString();
         }
 
-        /* Post-login exploration: GET only, BFS depth 2, same origin,
+        /* Post-login exploration: GET only, BFS depth 3, same origin,
          * no query, dangerous-path denylist, 20 pages / 256KB / 15s,
          * sequential, priority devices > wan > dsl > wifi. Links come
          * only from pages the router returned; nothing is guessed and
          * no write endpoint is ever called. */
-        static final String[] EXPLORE_DENY={"reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin"};
+        static final String[] EXPLORE_DENY={"reboot","restart","reset","restore","factory","upgrade","upload","firmware","del","delete","remove","logout","logoff","disconnect","set","save","apply","write","config","diagnose","ping","traceroute","backup","ddns","qos","nat","firewall","syslog","time_set","admin","wizard","pppoe","psk","passphrase","getpassword"};
         /** Denylist match on whole path segments only (boundaries
          *  / _ - .), never substring: "del" must not block "model" or
          *  "device_model", while "del_device", "device-del" and
@@ -544,11 +545,36 @@ public final class RouterCore {
         static int explorePriority(String path){
             String low=path==null?"":path.toLowerCase(Locale.ROOT);
             if(low.contains("device")||low.contains("client")||low.contains("host")||low.contains("dhcp")||low.contains("lan"))return 0;
-            if(low.contains("wan")||low.contains("internet")||low.contains("pppoe"))return 1;
+            if(low.contains("wan")||low.contains("internet"))return 1;
             if(low.contains("dsl")||low.contains("line")||low.contains("adsl")||low.contains("vdsl"))return 2;
             if(low.contains("wifi")||low.contains("wlan")||low.contains("wireless"))return 3;
             if(low.contains("status")||low.contains("info")||low.contains("home"))return 4;
             return 5;
+        }
+
+        static final String CVE_ID="CVE-2021-21735";
+        static final String CVE_SOURCE="https://minanagehsalalma.github.io/cve-2021-21735-zte-zxhn-h168n-admin-compromise/";
+        static final String CVE_AFFECTED="V3.5.0_EG1T4_TE and earlier";
+        static final String CVE_FIXED="V3.5.0_EG1T10_ETS";
+        /** CVE-2021-21735 verdict from the full EG1T build only. The
+         *  source proves affected through EG1T4 and fixed in EG1T10;
+         *  EG1T5..EG1T9 is an evidence gap, never called safe. */
+        static String firmwareSecurityStatus(String build){
+            if(build==null)return "unproven";
+            Matcher m=Pattern.compile("^V(\\d+)\\.(\\d+)\\.(\\d+)_EG1T(\\d+)_(\\w+)$").matcher(build.trim());
+            if(!m.matches())return "unproven";
+            int n; try{n=Integer.parseInt(m.group(4));}catch(Exception e){return "unproven";}
+            if(n>=1&&n<=4)return "affected";
+            if(n>=10)return "fixed";
+            if(n>=5&&n<=9)return "gap";
+            return "unproven";
+        }
+        static String securityJson(String build){
+            String b=build==null?"":build.trim();
+            return "{\"cve\":\""+CVE_ID+"\",\"build\":\""+jsonEsc(b)
+                +"\",\"status\":\""+firmwareSecurityStatus(b)
+                +"\",\"affectedAt\":\""+CVE_AFFECTED+"\",\"fixedIn\":\""+CVE_FIXED
+                +"\",\"source\":\""+CVE_SOURCE+"\"}";
         }
         String explorePostLogin(Resp root,long budgetMs)throws Exception{
             long start=System.nanoTime();
@@ -558,15 +584,19 @@ public final class RouterCore {
             // Queue items: {URI, depth, refererURI, Resp-or-null(root)}
             List<Object[]> queue=new ArrayList<>();
             java.util.Set<String> seen=new java.util.HashSet<>();
-            queue.add(new Object[]{root.uri,0,null,root}); seen.add(safePath(root.uri));
+            queue.add(new Object[]{root.uri,0,null,root,"root"}); seen.add(safePath(root.uri));
+            // The router's own POST 302 Location is an extra seed (path
+            // only, same filters as every candidate; never guessed).
+            String seed=(root.location!=null&&!root.location.trim().isEmpty())?root.location.trim():postRedirectLocation;
+            if(seed!=null&&!seed.isEmpty()) enqueueExploreCandidate(queue,seen,skipped,root.uri,seed,"redirect",1);
             int fetched=0;
             while(!queue.isEmpty()){
                 // Highest priority first; root (already fetched) first.
                 int best=0;
                 for(int i=1;i<queue.size();i++){
                     Object[] a=queue.get(i),b=queue.get(best);
-                    int pa=a[3]!=null?-1:explorePriority(safePath((URI)a[0]));
-                    int pb=b[3]!=null?-1:explorePriority(safePath((URI)b[0]));
+                    int pa=a[3]!=null?-2:exploreQueuePriority(a);
+                    int pb=b[3]!=null?-2:exploreQueuePriority(b);
                     if(pa<pb)best=i;
                 }
                 Object[] item=queue.remove(best);
@@ -593,32 +623,26 @@ public final class RouterCore {
                 String[] fw=firmwareEvidence(page.body);
                 if(firmware.isEmpty()&&!fw[0].isEmpty()){firmware=fw[0];fwSource=path;fwEvidence=fw[1];}
                 pages.add(pageJson(page,bytes));
-                if(depth>=2)continue;
+                if(depth>=3)continue;
                 List<String[]> links=extractLinkDetails(page.body);
                 Collections.sort(links,new Comparator<String[]>(){public int compare(String[] x,String[] y){
                     return Integer.compare(explorePriority(x[0]),explorePriority(y[0]));}});
-                for(String[] link:links){
-                    String raw=link[0].trim();
-                    if(raw.isEmpty()||raw.startsWith("#")||raw.toLowerCase(Locale.ROOT).startsWith("javascript:")||raw.toLowerCase(Locale.ROOT).startsWith("mailto:")){skipped.add(skipJson(raw.isEmpty()?path:raw,"رابط غير قابل للجلب"));continue;}
-                    if(raw.contains("?")){skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));continue;}
-                    URI next; try{next=resolveAgainst(page.uri,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));continue;}
-                    if(next.getRawQuery()!=null){skipped.add(skipJson(safePath(next),"فيه query"));continue;}
-                    if(!sameOrigin(root.uri,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));continue;}
-                    String np=safePath(next); String deny=exploreDenyToken(np);
-                    if(!deny.isEmpty()){skipped.add(skipJson(np,"مسار ممنوع: "+deny));continue;}
-                    if(seen.contains(np))continue;
-                    seen.add(np);
-                    queue.add(new Object[]{next,depth+1,page.uri,null});
-                }
+                for(String[] link:links)
+                    enqueueExploreCandidate(queue,seen,skipped,page.uri,link[0],link[1],depth+1);
             }
             List<String> queuePaths=new ArrayList<>();
             for(Object[] q:queue){String qp=safePath((URI)q[0]); if(!queuePaths.contains(qp))queuePaths.add(qp);}
             if(firmware.isEmpty())steps.add("إصدار الفيرموير الكامل غير موجود في صفحات ما بعد الدخول؛ اتفحص "+checked.size()+" مسار: "+String.join("، ",checked)+".");
             else steps.add("إصدار الفيرموير الكامل: "+firmware+" (المصدر "+fwSource+").");
             steps.add("بيانات الراوتر بعد الدخول: جرد "+pages.size()+" صفحة، تخطي "+skipped.size()+(budgetStop?"، وقفنا عند حد الميزانية":"")+".");
+            String secStatus=firmwareSecurityStatus(firmware);
+            if(secStatus.equals("affected"))steps.add("الفيرموير: "+firmware+" — متأثر بـCVE-2021-21735. حدّث الفيرموير من WE؛ النسخة اللي بتصلحه V3.5.0_EG1T10_ETS أو أحدث.");
+            else if(secStatus.equals("fixed"))steps.add("الفيرموير: "+firmware+" — مصلَّح من CVE-2021-21735 حسب المصدر.");
+            else if(secStatus.equals("gap"))steps.add("الفيرموير: "+firmware+" — فجوة دليل في CVE-2021-21735: المصدر يثبت التأثر لحد EG1T4 والإصلاح في EG1T10، فمش هنقول مأمّن ولا متأثر.");
+            else steps.add("حالة CVE-2021-21735 غير مثبتة لأن build الفيرموير الكامل غير متاح أو غير مطابق للنمط.");
             StringBuilder b=new StringBuilder();
             b.append("{\"firmware\":\"").append(jsonEsc(firmware)).append("\",\"firmwareSource\":\"").append(jsonEsc(fwSource))
-             .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"pagesFetched\":").append(pages.size())
+             .append("\",\"firmwareEvidence\":\"").append(jsonEsc(fwEvidence)).append("\",\"security\":").append(securityJson(firmware)).append(",\"pagesFetched\":").append(pages.size())
              .append(",\"budgetMs\":").append(budgetMs).append(",\"budgetStop\":").append(budgetStop)
              .append(",\"queue\":[");
             for(int i=0;i<queuePaths.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(queuePaths.get(i))).append('"');}
@@ -627,23 +651,98 @@ public final class RouterCore {
             b.append("],\"pages\":[").append(String.join(",",pages)).append("],\"pagesSkipped\":[").append(String.join(",",skipped)).append("]}");
             return b.toString();
         }
+
+        static int exploreQueuePriority(Object[] item){
+            String kind=item.length>4?String.valueOf(item[4]):"";
+            // Structural navigation (frames/meta/location/redirect) is
+            // fetched before ordinary links so a frameset menu is not
+            // starved by the page cap; then devices>wan>dsl>wifi.
+            if(kind.equals("frame")||kind.equals("iframe")||kind.equals("meta-refresh")
+                ||kind.equals("location")||kind.equals("redirect"))return -1;
+            return explorePriority(safePath((URI)item[0]));
+        }
+        void enqueueExploreCandidate(List<Object[]> queue,java.util.Set<String> seen,
+                List<String> skipped,URI from,String rawValue,String kind,int depth){
+            String raw=rawValue==null?"":rawValue.trim();
+            String fromPath=safePath(from);
+            if(raw.isEmpty()||raw.startsWith("#")||raw.toLowerCase(Locale.ROOT).startsWith("javascript:")
+                ||raw.toLowerCase(Locale.ROOT).startsWith("mailto:")){
+                skipped.add(skipJson(raw.isEmpty()?fromPath:raw,"رابط غير قابل للجلب"));return;}
+            if(raw.contains("?")){skipped.add(skipJson(raw.split("\\?")[0],"فيه query"));return;}
+            URI next; try{next=resolveAgainst(from,raw);}catch(Exception e){skipped.add(skipJson(raw,"رابط غير صالح"));return;}
+            if(next.getRawQuery()!=null){skipped.add(skipJson(safePath(next),"فيه query"));return;}
+            // Same origin as the login/post-login root (base may have
+            // been upgraded to https); never follow off-router.
+            if(!sameOrigin(base,next)){skipped.add(skipJson(safePath(next),"خارج الأصل"));return;}
+            String np=safePath(next); String deny=exploreDenyToken(np);
+            if(!deny.isEmpty()){skipped.add(skipJson(np,"مسار ممنوع: "+deny));return;}
+            if(seen.contains(np))return;
+            seen.add(np);
+            queue.add(new Object[]{next,depth,from,null,kind});
+        }
         static String skipJson(String path,String reason){
             String p=path==null?"":path.split("\\?")[0];
             return "{\"path\":\""+jsonEsc(p)+"\",\"reason\":\""+jsonEsc(reason)+"\"}";
         }
-        /** Each: {href, kind(a|area|frame|iframe), visible text}. */
+        /** Each: {href, kind, visible text}. Candidates come only from
+         *  the page the router returned: tag links in the RAW html
+         *  (framesets are often document.write'n from script, and an
+         *  unclosed <script> must not swallow the rest of the page),
+         *  meta refresh, location assignments, and script string
+         *  literals that look like same-router paths. Every candidate
+         *  still passes same-origin / no-query / denylist filters. */
         static List<String[]> extractLinkDetails(String html){
             List<String[]> out=new ArrayList<>(); if(html==null)return out;
-            Matcher m=Pattern.compile("(?is)<(a|area)\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>(.*?)</\\1>|<(frame|iframe)\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(stripScriptStyle(html));
+            String raw=html.replaceAll("(?is)<!--.*?-->"," ");
+            Matcher m=Pattern.compile("(?is)<(a|area)\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>(.*?)</\\1>|<(frame|iframe|script)\\b[^>]*\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(raw);
             while(m.find()){
                 String kind=m.group(1)!=null?m.group(1).toLowerCase(Locale.ROOT):m.group(6).toLowerCase(Locale.ROOT);
                 String v=firstNonNull(m.group(2),m.group(3),m.group(4),m.group(7),m.group(8),m.group(9));
                 if(v==null)continue;
                 String text=m.group(5)==null?"":visibleText(m.group(5));
                 if(text.length()>80)text=text.substring(0,80);
-                out.add(new String[]{decodeEntities(v),kind,text});
+                addLinkCandidate(out,decodeEntities(v),kind,text);
+            }
+            // <meta http-equiv="refresh" content="0;url=/path">
+            Matcher mm=Pattern.compile("(?is)<meta\\b[^>]*>").matcher(raw);
+            while(mm.find()){
+                Map<String,String> a=attrs(mm.group().substring(5,mm.group().length()-1));
+                if(!"refresh".equalsIgnoreCase(a.getOrDefault("http-equiv","")))continue;
+                Matcher um=Pattern.compile("(?is)url\\s*=\\s*(.+)$").matcher(a.getOrDefault("content","").trim());
+                if(um.find())addLinkCandidate(out,decodeEntities(um.group(1).trim().replaceAll("^[\"']|[\"']$","")),"meta-refresh","");
+            }
+            // Script bodies, including an unclosed final <script> (to EOF),
+            // plus a bare JS body fetched as a page.
+            List<String> scripts=new ArrayList<>();
+            Matcher sm=Pattern.compile("(?is)<script\\b[^>]*>(.*?)(?:</script>|$)").matcher(raw);
+            while(sm.find())scripts.add(sm.group(1));
+            if(scripts.isEmpty()&&!raw.trim().startsWith("<"))scripts.add(raw);
+            for(String script:scripts){
+                Matcher lm=Pattern.compile("(?is)\\b(?:top|self|window|parent|document)?\\.?location(?:\\.href)?\\s*=\\s*[\"']([^\"']+)[\"']").matcher(script);
+                while(lm.find())addLinkCandidate(out,decodeEntities(lm.group(1)),"location","");
+                Matcher lit=Pattern.compile("[\"'](/[^\"'\\s<>]+\\.(?:lua|html|htm|asp|cgi|xml|json)(?:\\?[^\"'\\s<>]*)?)[\"']").matcher(script);
+                while(lit.find())addLinkCandidate(out,decodeEntities(lit.group(1)),"script-literal","");
             }
             return out;
+        }
+        static void addLinkCandidate(List<String[]> out,String href,String kind,String text){
+            if(href==null)return;
+            String h=href.trim(); if(h.isEmpty())return;
+            for(String[] e:out)if(e[0].equals(h)&&e[1].equals(kind))return;
+            out.add(new String[]{h,kind,text==null?"":text});
+        }
+        /** Page shape counts from raw html, so a one-page inventory
+         *  explains itself (frameset? scripts? anchors?). */
+        static String structureJson(String html){
+            String raw=html==null?"":html;
+            int meta=0; Matcher mm=Pattern.compile("(?is)<meta\\b[^>]*>").matcher(raw);
+            while(mm.find())if(Pattern.compile("(?is)http-equiv\\s*=\\s*[\"']?refresh").matcher(mm.group()).find())meta++;
+            return "{\"frameset\":"+countMatches(raw,"(?is)<frameset\\b")
+                +",\"frames\":"+countMatches(raw,"(?is)<frame\\b")
+                +",\"iframes\":"+countMatches(raw,"(?is)<iframe\\b")
+                +",\"anchors\":"+countMatches(raw,"(?is)<a\\b")
+                +",\"scripts\":"+countMatches(raw,"(?is)<script\\b")
+                +",\"metaRefresh\":"+meta+"}";
         }
         static List<String> extractLinks(String html){
             List<String> out=new ArrayList<>();
@@ -718,9 +817,14 @@ public final class RouterCore {
                 Map<String,String> a=attrs(fm.group(1));
                 String act=a.getOrDefault("action","").split("\\?")[0];
                 List<Field> fs=parseFields(fm.group(2));
+                boolean hasPw=false; StringBuilder fb=new StringBuilder("[");
+                for(int i=0;i<fs.size()&&i<50;i++){Field f=fs.get(i); if(f.type.equals("password"))hasPw=true;
+                    if(i>0)fb.append(','); fb.append("{\"name\":\"").append(jsonEsc(f.name))
+                      .append("\",\"type\":\"").append(jsonEsc(f.type))
+                      .append("\",\"hasValue\":").append(f.value!=null&&!f.value.isEmpty()).append("}");}
                 formJson.add("{\"action\":\""+jsonEsc(act)+"\",\"method\":\""
                     +jsonEsc(a.getOrDefault("method","get").toUpperCase(Locale.ROOT))
-                    +"\",\"fields\":"+fieldsJson(fs.size()>50?fs.subList(0,50):fs)+"}");
+                    +"\",\"hasPasswordField\":"+hasPw+",\"fields\":"+fb.append(']')+"}");
             }
             // Tables detail: rows, max cols, first-row headers.
             List<String> tableJson=new ArrayList<>();
@@ -743,7 +847,8 @@ public final class RouterCore {
             }
             // Links inventory: path only (no query), kind, visible text.
             List<String> linkJson=new ArrayList<>();
-            for(String[] l:extractLinkDetails(r.body)){
+            List<String[]> extracted=extractLinkDetails(r.body);
+            for(String[] l:extracted){
                 if(linkJson.size()>=100)break;
                 String href=l[0].split("\\?")[0];
                 boolean external=href.toLowerCase(Locale.ROOT).startsWith("http://")||href.toLowerCase(Locale.ROOT).startsWith("https://");
@@ -758,7 +863,9 @@ public final class RouterCore {
                 +",\"forms\":["+String.join(",",formJson)+"]"
                 +",\"tablesDetail\":["+String.join(",",tableJson)+"]"
                 +",\"links\":["+String.join(",",linkJson)+"]"
+                +",\"structure\":"+structureJson(r.body)+",\"linksFound\":"+extracted.size()
                 +",\"looksLike\":"+looksLikeJson(r.body,safePath(r.uri))
+                +",\"guessNote\":\"heuristic-from-labels\""
                 +dataPreview(r.body,r.contentType)
                 +",\"textPreview\":\""+jsonEsc(vis)+"\"}";
         }
@@ -768,6 +875,8 @@ public final class RouterCore {
         static String[] firmwareEvidence(String html){
             if(html==null)return new String[]{"",""};
             String vis=visibleText(html);
+            Matcher eg=Pattern.compile("\\bV\\d+\\.\\d+\\.\\d+_EG1T\\d+_\\w+\\b").matcher(html+" "+vis);
+            if(eg.find())return new String[]{eg.group(),eg.group()};
             Matcher lm=Pattern.compile("(?i)(Software Version|Firmware Version|Bootrom|Hardware Version)\\s*[:：]?\\s*([^\\s<>]{2,80})").matcher(vis);
             if(lm.find()){String ev=lm.group(1)+" "+lm.group(2); return new String[]{lm.group(2),ev};}
             String build=firmwareBuild(html+" "+vis);
