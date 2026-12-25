@@ -676,6 +676,21 @@ public class MockRouterTest {
         RouterCore.Session capSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
         RouterCore.Resp capRoot=resp(200,expManyLinks.toString()); capRoot.uri=new URI("https://192.168.1.1/");
         String capJson=capSess.explorePostLogin(capRoot,15000L);
+        // Denylist segment boundaries: substring "del" in model must not block.
+        check("EXPLORE denylist segment boundaries not substring",
+            RouterCore.Session.exploreDenyToken("/device_model").isEmpty()
+            &&RouterCore.Session.exploreDenyToken("/model").isEmpty()
+            &&RouterCore.Session.exploreDenyToken("/settings").isEmpty()
+            &&RouterCore.Session.exploreDenyToken("/admin123").isEmpty()
+            &&RouterCore.Session.exploreDenyToken("/del_device").equals("del")
+            &&RouterCore.Session.exploreDenyToken("/device-del").equals("del")
+            &&RouterCore.Session.exploreDenyToken("/delete.html").equals("delete")
+            &&RouterCore.Session.exploreDenyToken("/factory-reset").equals("factory")
+            &&RouterCore.Session.exploreDenyToken("/reboot_now.lua").equals("reboot")
+            &&RouterCore.Session.exploreDenyToken("/time_set").equals("set"));
+        check("FIXTURE README G5 points to hardware proof",
+            readFixture("tests/fixtures/README.md").contains("docs/hardware-proof.md")
+            &&!readFixture("tests/fixtures/README.md").contains("بوابة G5 مفتوحة"));
         check("EXPLORE cap 20 pages + queue",capJson.contains("\"pagesFetched\":20")&&capReq.size()<=19&&capJson.contains("سقف 20 صفحة")&&capJson.contains("\"queue\":"));
         // budget
         RouterCore.Session budSess=new RouterCore.Session(new URI("https://192.168.1.1/"),"","",null,new ArrayList<>(),capT2);
