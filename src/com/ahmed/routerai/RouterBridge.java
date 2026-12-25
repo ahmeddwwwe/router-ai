@@ -3,6 +3,16 @@ package com.ahmed.routerai;
 import android.content.Context;
 import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import java.util.List;
@@ -22,12 +32,51 @@ public class RouterBridge {
         } catch(Exception e){ return ""; }
     }
     @JavascriptInterface public long cooldownMs(){ return RouterCore.cooldownRemainingMs(); }
+    @JavascriptInterface public boolean saveExport(String payload){
+        try{
+            if(payload==null||payload.length()>1048576) return false;
+            if(Build.VERSION.SDK_INT>=29){
+                ContentValues v=new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME,"router-ai-backup.json");
+                v.put(MediaStore.Downloads.MIME_TYPE,"application/json");
+                v.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);
+                Uri uri=context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+                if(uri==null)return false;
+                try(OutputStream os=context.getContentResolver().openOutputStream(uri)){ if(os==null)return false; os.write(payload.getBytes(StandardCharsets.UTF_8)); }
+                return true;
+            }
+            return false; // no false success on old Android without storage permission flow
+        }catch(Exception e){return false;}
+    }
     @JavascriptInterface public void connect(final String ip, final String user, final String pass) {
         new Thread(new Runnable(){ @Override public void run(){
-            RouterCore.Result r=RouterCore.connect(ip,user,pass,new RouterCore.Listener(){
-                @Override public void stage(String stage,String message){ deliverStage(stage,message); }
-            });
-            deliver(r.verdict,r.steps,r.detail);
+            ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network wifi=null;
+            try{
+                if(cm!=null) for(Network n:cm.getAllNetworks()){
+                    NetworkCapabilities cap=cm.getNetworkCapabilities(n);
+                    if(cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){wifi=n;break;}
+                }
+            }catch(Exception ignored){}
+            String gw=gateway();
+            if(wifi==null||gw.isEmpty()||!gw.equals(ip==null?"":ip.trim())){
+                java.util.List<String> st=new java.util.ArrayList<>(); st.add("ما لقيناش شبكة واي فاي بوابتها هي العنوان المطلوب.");
+                deliver("rejected",st,"اتصل بواي فاي البيت واقفل VPN/بيانات الهاتف، واستخدم عنوان البوابة المكتشف. ما بعتنا أي بيانات.");
+                return;
+            }
+            boolean bound=false;
+            try{ bound=cm!=null&&cm.bindProcessToNetwork(wifi); }catch(Exception ignored){}
+            if(!bound){
+                java.util.List<String> st=new java.util.ArrayList<>(); st.add("ما قدرناش نربط الاتصال بشبكة الواي فاي.");
+                deliver("rejected",st,"ما بعتنا أي بيانات عشان ما تخرجش عبر بيانات الهاتف أو VPN.");
+                return;
+            }
+            try{
+                RouterCore.Result r=RouterCore.connect(ip,user,pass,new RouterCore.Listener(){
+                    @Override public void stage(String stage,String message){ deliverStage(stage,message); }
+                });
+                deliver(r.verdict,r.steps,r.detail);
+            } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
         }}).start();
     }
     private static String esc(String s){return s==null?"":s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r"," ").replace("<","\\u003c").replace(">","\\u003e");}

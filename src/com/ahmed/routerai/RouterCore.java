@@ -27,6 +27,7 @@ public final class RouterCore {
     static final long TOTAL_DEADLINE_MS = 25000L;
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     private static volatile long lastPostAtMs = 0L;
+    static void steps0(Listener l){}
     static void resetGuardForTest() { IN_FLIGHT.set(false); lastPostAtMs = 0L; }
     public static long cooldownRemainingMs() {
         long left = COOLDOWN_MS - (System.currentTimeMillis() - lastPostAtMs);
@@ -45,8 +46,10 @@ public final class RouterCore {
         return o[0]==10 || (o[0]==172 && o[1]>=16 && o[1]<=31) || (o[0]==192 && o[1]==168);
     }
 
+    static final java.util.Set<String> CLEARTEXT_GATEWAYS=new java.util.HashSet<>(Arrays.asList("192.168.1.1","192.168.0.1","192.168.1.254","192.168.100.1","10.0.0.1","10.0.0.138","172.16.0.1"));
     public static Result connect(String ip, String user, String pass, Listener listener) {
         String host = ip == null ? "" : ip.trim();
+        if(isPrivateIpv4(host)&&!CLEARTEXT_GATEWAYS.contains(host)){steps0(listener);List<String> st=new ArrayList<>();st.add("العنوان المحلي ده خارج قائمة بوابات HTTP المسموحة في التطبيق.");return new Result("rejected",st,"مش هنفتح HTTP لعناوين عشوائية. استخدم عنوان بوابة الواي فاي المكتشف أو أضفه بعد مراجعة أمنية.");}
         List<String> steps = new ArrayList<>();
         if (!isPrivateIpv4(host)) {
             steps.add("رفضنا العنوان: الربط الحقيقي لعناوين الشبكة المحلية فقط.");
@@ -124,7 +127,7 @@ public final class RouterCore {
     static final class Session {
         final URI base; final String user; final String pass; final Listener listener; final List<String> steps;
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
-        final Transport transport;
+        final Transport transport; boolean postSubmitted=false;
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
         void stage(String id,String msg){ steps.add(msg); if(listener!=null) listener.stage(id,msg); }
         int timeout(int cap) throws IOException {
@@ -172,6 +175,7 @@ public final class RouterCore {
                 if(r.location==null||r.location.trim().isEmpty()) return r;
                 URI next=uri.resolve(r.location.trim());
                 if(!sameOrigin(base,next)) throw new SecurityException("redirect leaves router origin");
+                if((r.code==307||r.code==308)&&"POST".equals(method)) return r; // never resend credentials/body on redirect
                 String m=method; byte[] b=body;
                 if(r.code==303 || ((r.code==301||r.code==302)&&"POST".equals(method))){m="GET";b=null;}
                 uri=next; r=raw(m,uri,b,referer,xhr);
@@ -193,9 +197,11 @@ public final class RouterCore {
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(user==null||user.isEmpty()||pass==null||pass.isEmpty())
                     return done("need-credentials","لقينا صفحة الدخول. اكتب اسم مستخدم وكلمة مرور إعدادات الراوتر من الملصق — مش كلمة مرور الواي فاي.");
+                if(!"POST".equals(form.method)) return done("unknown-form","نموذج الدخول مش POST، فرفضنا إرسال كلمة المرور في رابط GET أو بطريقة غير مثبتة.");
                 boolean frm=form.has("Frm_Username")&&form.has("Frm_Password");
                 String passwordValue=pass;
-                if(frm || ev.tokenEndpoint!=null) {
+                if(true) { // no plaintext/unknown-form submission: every login needs script-proven transform
+                    if(!frm) return done("unknown-form","صفحة الدخول مش نموذج V3.5 المثبت، فما بعتنا كلمة مرور صريحة لصفحة مجهولة.");
                     if(ev.tokenEndpoint==null) return done("unknown-form","نموذج V3.5 موجود، لكن سكريبتات الصفحة ما أثبتتش مسار توكن الدخول، فما بعتنا أي بيانات بدل التخمين.");
                     if(ev.formula==null) return done("unknown-form","لقينا مسار التوكن، لكن سكريبتات الصفحة ما أثبتتش صيغة تحويل كلمة المرور أو حالة أحرف الهاش، فما بعتنا أي بيانات. دي حالة تحتاج التقاط طلب متصفح ناجح منقّى من الأسرار.");
                     URI tokUri=page.uri.resolve(ev.tokenEndpoint);
@@ -203,7 +209,7 @@ public final class RouterCore {
                     stage("extract-token","بنطلب توكن الدخول من الراوتر نفسه …");
                     Resp tok=request("GET",tokUri,null,page.uri,true);
                     String token=parseXmlToken(tok.body);
-                    steps.add("رد التوكن: HTTP "+tok.code+"، بنية XML "+(token.isEmpty()?"غير مثبتة":"مثبتة")+"، كوكيز جلسة: "+jar.names()+".");
+                    steps.add("رد التوكن: HTTP "+tok.code+"، بنية XML "+(token.isEmpty()?"غير مثبتة":"مثبتة")+".");
                     if(token.isEmpty()) return done("unknown-form","رد التوكن ما كانش XML بعنصر توكن واضح، فاعتبرناه غير مثبت وما بعتنا أي بيانات.");
                     passwordValue=ev.formula.apply(pass,token);
                     stage("submit-login","أثبتنا صيغة التحويل من سكريبت الصفحة، وهنبعت نموذج الراوتر الفعلي مرة واحدة بس …");
@@ -214,16 +220,22 @@ public final class RouterCore {
                 if(!sameOrigin(base,action)) return done("rejected","نموذج الدخول بيبعت لعنوان مختلف عن الراوتر، فرفضنا الإرسال حماية لبياناتك.");
                 steps.add("الإرسال: "+form.method+" "+safePath(action)+"، الحقول (أسماء وأنواع فقط): "+fieldSummary(fields)+".");
                 byte[] body=formEncode(fields).getBytes(StandardCharsets.UTF_8);
-                lastPostAtMs=System.currentTimeMillis();
+                lastPostAtMs=System.currentTimeMillis(); postSubmitted=true;
                 Resp after=request(form.method,action,"GET".equals(form.method)?null:body,page.uri,false);
                 stage("verify-session","الراوتر رد بعد الدخول (HTTP "+after.code+")، وبنتحقق من الجلسة …");
                 steps.add(diagnostics(after,null));
-                return verdict(after);
+                Result v=verdict(after);
+                if(v.verdict.equals("unknown-session")){
+                    try{ Resp root=request("GET",base,null,after.uri,false); Result rv=verdict(root); if(rv.verdict.equals("login-ok")||rv.verdict.equals("login-failed")) return rv; }catch(Exception ignored){}
+                }
+                return v;
             } catch(SocketTimeoutException e){
+                if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
                 return done("unreachable","الراوتر ما ردش في الوقت المحدد. تأكد إنك على واي فاي البيت وقريب منه، واقفل بيانات الهاتف وVPN مؤقتًا.");
             } catch(SecurityException e){
                 return done("rejected","رفضنا خطوة كانت هتخرج بره عنوان الراوتر نفسه، وما بعتنا بيانات دخول لجهة تانية.");
             } catch(Exception e){
+                if(postSubmitted) return done("unknown-session","حصل خطأ بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة.");
                 steps.add("حصل خطأ أثناء المحاولة ("+e.getClass().getSimpleName()+").");
                 return done("error","ما غيّرنا أي إعداد. تأكد من واي فاي البيت وعنوان الراوتر، واستنى دقيقة قبل محاولة جديدة.");
             }
@@ -233,7 +245,9 @@ public final class RouterCore {
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.hasPassword();
             String low=after.body.toLowerCase(Locale.ROOT);
-            boolean marker=safePath(after.uri).contains("start.ghtml")||low.contains("logout")||after.body.contains("تسجيل الخروج")||low.contains("id=\"menu")||low.contains("class=\"menu");
+            boolean marker=(safePath(after.uri).contains("start.ghtml")||low.contains("logout")||after.body.contains("تسجيل الخروج")) && (low.contains("dsl")||low.contains("wan")||low.contains("wlan")||safePath(after.uri).contains("start.ghtml"));
+            if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
+            if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
             if(!loginAgain && marker) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
             if(loginAgain) return done("login-failed","لسه نموذج الدخول ظاهر، فالدخول ما نجحش. ممكن البيانات أو صيغة الفيرموير مختلفة، أو الدخول مقفول مؤقتًا. استنى دقيقة، وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي — وجرّب المتصفح للتأكد.");
             return done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
@@ -270,10 +284,10 @@ public final class RouterCore {
                 if(f.name.equals("Frm_Username")||f.name.equalsIgnoreCase("Username")||f.name.toLowerCase(Locale.ROOT).contains("user")){v=user;userDone=true;}
                 else if(f.name.equals("FakePasPassword")){
                     if(ev.fakeValue==null) return null;
-                    v=ev.fakeValue.equals("__PASSWORD__")?pass:ev.fakeValue.equals("__HASH__")?passwordValue:ev.fakeValue;
+                    if(ev.fakeValue.equals("__PASSWORD__")) return null; v=ev.fakeValue.equals("__HASH__")?passwordValue:ev.fakeValue;
                 }
                 else if(f.name.equals("Frm_Password")||f.type.equals("password")||f.name.equalsIgnoreCase("Password")){v=passwordValue;passDone=true;}
-                else if(ev.assignments.containsKey(f.name)) v=ev.assignments.get(f.name);
+                else if(ev.assignments.containsKey(f.name) && f.value.isEmpty() && !f.type.equals("hidden")) v=ev.assignments.get(f.name); // script never overrides a real hidden value
                 out.add(f.copy(v));
             }
             // Script-added fields only when a literal assignment proves them.
@@ -286,7 +300,7 @@ public final class RouterCore {
         String diagnostics(Resp r, Form form){
             Form f=form!=null?form:chooseForm(r.body);
             return "تشخيص آمن: "+safePath(r.uri)+"، HTTP "+r.code+"، نموذج دخول: "+(f==null?"غير موجود":f.method+" "+safePath(resolveAction(r.uri,f.action)))
-                +"، حقول: "+(f==null?"لا شيء":fieldSummary(f.fields))+"، كوكيز (أسماء فقط): "+jar.names()+".";
+                +"، حقول: "+(f==null?"لا شيء":fieldSummary(f.fields))+".";
         }
     }
 
@@ -389,8 +403,6 @@ public final class RouterCore {
         for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","IF_LogOff","_LuQUID_AccessDeviceRadio")){
             Matcher m=Pattern.compile("(?is)(?:name\\s*=\\s*[\"']"+Pattern.quote(name)+"[\"']|\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)|getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\))[^;]{0,80}?(?:\\.val\\(\\s*|\\.value\\s*=\\s*)[\"']([^\"']*)[\"']").matcher(s);
             if(m.find())ev.assignments.put(name,m.group(1));
-            Matcher direct=Pattern.compile("(?is)\\b"+Pattern.quote(name)+"\\s*=\\s*[\"']([^\"']*)[\"']").matcher(s);
-            if(!ev.assignments.containsKey(name)&&direct.find())ev.assignments.put(name,direct.group(1));
         }
         if(form!=null&&form.has("action"))ev.assignments.remove("action");
         // FakePasPassword proof.
@@ -413,26 +425,35 @@ public final class RouterCore {
             if(!((aPass&&bTok)||(aTok&&bPass)))continue;
             Boolean upper=null;
             if(sha.group(2)!=null)upper=true; else if(sha.group(3)!=null)upper=false;
-            else if(s.contains("0123456789abcdef"))upper=false;
-            else if(s.contains("0123456789ABCDEF"))upper=true;
             if(upper!=null){ev.formula=new Formula(aTok,upper);break;}
         }
         return ev;
     }
     static String stripComments(String s){
-        return s.replaceAll("(?s)/\\*.*?\\*/"," ").replaceAll("(?m)//.*$"," ");
+        StringBuilder out=new StringBuilder(); int i=0; char quote=0;
+        while(i<s.length()){
+            char c=s.charAt(i);
+            if(quote!=0){ out.append(c); if(c=='\\'&&i+1<s.length()){out.append(s.charAt(i+1));i+=2;continue;} if(c==quote)quote=0; i++; continue; }
+            if(c=='"'||c=='\''||c=='`'){quote=c;out.append(c);i++;continue;}
+            if(c=='/'&&i+1<s.length()&&s.charAt(i+1)=='*'){int e=s.indexOf("*/",i+2); i=e<0?s.length():e+2; out.append(' '); continue;}
+            if(c=='/'&&i+1<s.length()&&s.charAt(i+1)=='/'){int e=s.indexOf('\n',i+2); i=e<0?s.length():e; continue;}
+            out.append(c); i++;
+        }
+        return out.toString();
     }
     static String parseXmlToken(String body){
-        if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.contains("Frm_Password"))return "";
+        if(body==null||body.toLowerCase(Locale.ROOT).contains("<html")||body.toLowerCase(Locale.ROOT).contains("<!doctype")||body.contains("Frm_Password"))return "";
         try{
             DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
-            f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);
-            f.setExpandEntityReferences(false);
+            f.setNamespaceAware(false); f.setXIncludeAware(false); f.setExpandEntityReferences(false);
+            try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
+            try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
+            try{f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd",false);}catch(Exception ignored){}
             Document d=f.newDocumentBuilder().parse(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
             NodeList all=d.getElementsByTagName("*");
             for(int i=0;i<all.getLength();i++){
                 Element e=(Element)all.item(i); String n=e.getTagName().toLowerCase(Locale.ROOT);
-                if(n.contains("token")){
+                if(n.equals("g_logintoken")||n.equals("logintoken")||n.equals("frm_logintoken")){
                     String v=e.getTextContent()==null?"":e.getTextContent().trim();
                     if(v.matches("[A-Za-z0-9_-]{4,128}"))return v;
                 }
