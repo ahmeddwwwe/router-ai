@@ -1,3 +1,15 @@
+## 2.8.2-debug (versionCode 35)
+
+- denylist استكشاف ما بعد الدخول بقت مطابقة مقاطع كاملة بحدود `/ _ - .` لا substring: `del` لا تحجب `model`/`device_model`، بينما `del_device` و`delete.html` و`factory-reset` لسه ممنوعة.
+- `tests/fixtures/README.md`: G5 مثبت على هاردوير حقيقي ويشاور على `docs/hardware-proof.md` بدل «بوابة مفتوحة».
+
+## 2.8.1-debug (versionCode 34)
+
+- إصلاح التقرير التشخيصي: التنقية على القيم قبل `JSON.stringify` مرة واحدة، وregex يقف عند الفاصلة العربية والترقيم فلا يأكل قفل النص؛ `RouterBridge` لا يعدّل الـpayload (`redactExport` اتشالت)، و`JsonCheck` صارم + `assertNoSecrets` يرفضان فقط بـ`export-json-invalid` قبل الكتابة/المشاركة، وJS يعيد `JSON.parse` قبل الإرسال لJava.
+- حقول مركبة `attempt.fields` (اسم/نوع) و`attempt.sentFields` من Java مباشرة، و`fieldNames` منها؛ سجل الراوتر يُمسح بداية كل محاولة وكل مدخل بـ`attemptId` بلا تكرار؛ خطوات بلا توقيت تأخذ وقت الوصول `atSource:"received"` ولا `null`.
+- استكشاف ما بعد الدخول أوسع: سقف 20 صفحة/15 ثانية مع `budgetStop` و`queue`، أولوية devices ثم wan ثم dsl ثم wifi، وجرد forms/tablesDetail/links ونص 600 و`looksLike` heuristic بدليل ومعاينة JSON/XML منقاة، و`postLogin` كامل في التصدير.
+- إزالة إعادة التشغيل وضبط المصنع من الواجهة و`SENSITIVE_ACTIONS` و`parseCommand` (رد بسبب الإزالة فقط، بلا endpoint مخمن)، وجرد كل عناصر التحكم في `docs/controls-inventory.md`.
+
 ## 2.8.0-debug (versionCode 33)
 
 - إصدار الفيرموير الكامل من صفحات ما بعد الدخول (نمط build أو سطر مسمّى) مع المصدر والدليل، أو فارغ مع المسارات المفحوصة.
