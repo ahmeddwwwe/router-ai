@@ -75,15 +75,15 @@ public final class RouterCore {
         String host = ip == null ? "" : ip.trim();
         if(isPrivateIpv4(host)&&!isAllowedGateway(host)){
             List<String> st=new ArrayList<>();
-            st.add("رفضنا العنوان "+host+" قبل أي اتصال: هو عنوان محلي، لكنه مش من عناوين البوابات اللي التطبيق بيسمح لها بـHTTP.");
+            st.add("العنوان "+host+" محلي، لكنه مش من عناوين البوابات اللي التطبيق يعرف يتعامل معاها، فوقفنا قبل أي اتصال وما اتبعتش أي بيانات.");
             return new Result("rejected",st,"السبب: قيد أمني مقصود، ومش بيتغير من جوه التطبيق. العناوين المسموحة: "
                 +String.join("، ",CLEARTEXT_GATEWAYS)
                 +". الخطوة الجاية: لو راوترك على عنوان من دول اكتبه أو اكتشفه من الشبكة؛ لو على عنوان تاني فمحتاج إصدار جديد يضيفه بعد مراجعة، وما اتبعتش أي بيانات.");
         }
         List<String> steps = new ArrayList<>();
         if (!isPrivateIpv4(host)) {
-            steps.add("رفضنا العنوان: الربط الحقيقي لعناوين الشبكة المحلية فقط.");
-            return new Result("rejected", steps, "اكتب عنوانًا محليًا مثل 192.168.1.1 وتأكد أن الهاتف على واي فاي البيت، لا بيانات الهاتف أو VPN.");
+            steps.add("العنوان ده مش عنوان شبكة محلية، والربط الحقيقي بيشتغل على راوتر البيت بس.");
+            return new Result("rejected", steps, "السبب: العنوان مش محلي. الخطوة الجاية: اكتب عنوانًا محليًا مثل 192.168.1.1 وتأكد إنك على واي فاي البيت، لا بيانات الهاتف أو VPN. وما اتبعتش أي بيانات.");
         }
         try { return connectTo(new URI("http://" + host + "/"), user, pass, listener, null); }
         catch (Exception e) { steps.add("تعذر بدء المحاولة."); return new Result("error", steps, "ما اتبعتش أي بيانات."); }
@@ -218,7 +218,7 @@ public final class RouterCore {
                 if(!(r.code==301||r.code==302||r.code==303||r.code==307||r.code==308)) return r;
                 if(r.location==null||r.location.trim().isEmpty()) return r;
                 URI next=resolveAgainst(uri,r.location.trim());
-                if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فرفضنا متابعته."); throw new SecurityException("redirect leaves router origin");}
+                if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فوقفنا عند النقطة دي وما كملناش التحويل، وما اتبعتش أي بيانات دخول."); throw new SecurityException("redirect leaves router origin");}
                 if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),base.getPath()==null||base.getPath().isEmpty()?"/":base.getPath(),null,null);}
                 if((r.code==307||r.code==308)&&"POST".equals(method)) return r; // never resend credentials/body on redirect
                 String m=method; byte[] b=body;
@@ -247,7 +247,7 @@ public final class RouterCore {
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(user==null||user.isEmpty()||pass==null||pass.isEmpty())
                     return done("need-credentials","لقينا صفحة الدخول. اكتب اسم مستخدم وكلمة مرور إعدادات الراوتر من الملصق — مش كلمة مرور الواي فاي.");
-                if(!"POST".equals(form.method)) return done("unknown-form","نموذج الدخول مش POST، فرفضنا إرسال كلمة المرور في رابط GET أو بطريقة غير مثبتة.");
+                if(!"POST".equals(form.method)) return done("unknown-form","نموذج الدخول مش POST، فإرسال كلمة المرور كان هيبقى في رابط أو بطريقة غير مثبتة، فوقفنا قبل الإرسال. الخطوة الجاية: اتأكد من المتصفح إن ده راوترك، وابعت التشخيص الآمن للمراجعة. وما اتبعتش أي بيانات.");
                 boolean frm=form.has("Frm_Username")&&form.has("Frm_Password");
                 String passwordValue=pass; String loginToken="";
                 { // no plaintext/unknown-form submission: every login needs script-proven transform
@@ -256,7 +256,7 @@ public final class RouterCore {
                     if(ev.formula==null) return done("unknown-form","لقينا مسار التوكن، لكن سكريبتات الصفحة ما أثبتتش صيغة تحويل كلمة المرور أو حالة أحرف الهاش، فما بعتنا أي بيانات. دي حالة تحتاج التقاط طلب متصفح ناجح منقّى من الأسرار.");
                     if(ev.webSubmitPresent&&!ev.webSubmitComplete()) return done("unknown-form","أثبتنا صيغة الهاش، لكن عقد webSubmitForm غير مكتمل: بقية حقول addParameter أو action الإرسال غير مثبتة من السكريبتات، فما بعتنا أي بيانات تخمينًا. fixture المنقاة فوق فيها مقتطفات addParameter للمراجعة.");
                     URI tokUri=resolveAgainst(page.uri,ev.tokenEndpoint);
-                    if(!sameOrigin(base,tokUri)) return done("rejected","مسار التوكن بيخرج بره الراوتر إلى "+safeTarget(tokUri)+"، فرفضنا الطلب.");
+                    if(!sameOrigin(base,tokUri)) return done("rejected","مسار التوكن في صفحة الدخول بيودي لعنوان مختلف عن الراوتر ("+safeTarget(tokUri)+")، فوقفنا قبل طلب التوكن. الخطوة الجاية: اتأكد إنك على واي فاي البيت وإن العنوان ده راوترك فعلًا. وما اتبعتش أي بيانات.");
                     stage("extract-token","بنطلب توكن الدخول من الراوتر نفسه …");
                     Resp tok=request("GET",tokUri,null,page.uri,true);
                     String token=parseXmlToken(tok.body);
@@ -271,7 +271,7 @@ public final class RouterCore {
                     : buildFields(form,ev,passwordValue);
                 if(fields==null) return done("unknown-form","ما قدرناش نثبت قيم حقول الدخول من الصفحة والسكريبتات، فما بعتنا أي بيانات.");
                 URI action=resolveAction(page.uri,ev.webSubmitComplete()?ev.scriptAction:form.action);
-                if(!sameOrigin(base,action)) return done("rejected","نموذج الدخول بيبعت لعنوان مختلف عن الراوتر إلى "+safeTarget(action)+"، فرفضنا الإرسال حماية لبياناتك.");
+                if(!sameOrigin(base,action)) return done("rejected","نموذج الدخول بيبعت لعنوان مختلف عن الراوتر ("+safeTarget(action)+")، فوقفنا قبل الإرسال عشان كلمة المرور ما تروحش لجهة تانية. الخطوة الجاية: اتأكد من المتصفح إن العنوان ده راوترك. وما اتبعتش أي بيانات.");
                 steps.add("الإرسال: "+form.method+" "+safePath(action)+"، الحقول (أسماء وأنواع فقط): "+fieldSummary(fields)+".");
                 byte[] body=formEncode(fields).getBytes(StandardCharsets.UTF_8);
                 lastPostAtMs=System.currentTimeMillis(); postSubmitted=true;
@@ -847,14 +847,11 @@ public final class RouterCore {
             if(out.size()>=12)break;
             int[] sp=spans.get(i);
             String snip=s.substring(sp[0],Math.min(sp[1],sp[0]+caps.get(i))).replaceAll("\\s+"," ").trim();
-            // Structural first: any short variable/property assigned a
-            // literal, whatever its name (var p='...'), and any long literal
-            // handed to addParameter under a non-password name.
-            snip=snip.replaceAll("(?i)([A-Za-z_$][\\w$]{0,20}\\s*=\\s*)[\"'][^\"']{6,}[\"']","$1'[REDACTED]'");
-            snip=snip.replaceAll("(?i)([A-Za-z_$][\\w$]{0,20}\\s*:\\s*)[\"'][^\"']{6,}[\"']","$1'[REDACTED]'");
-            snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*[\"']\\s*,\\s*)[\"'][^\"']{8,}[\"']","$1'[REDACTED]'");
-            snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|passwd|pwd|token|secret|key)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
-            snip=snip.replaceAll("(?i)(password|passwd|pwd|token|secret|key)(\\s*[:=]\\s*)[\"'][^\"']*[\"']","$1$2'[REDACTED]'");
+            // D9 restricted: redact literals only for password/token/secret
+            // fields, so useful values like addParameter('action','login')
+            // stay readable in the fixture snippet.
+            snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|token|secret)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
+            snip=snip.replaceAll("(?i)(?<![\\w$])([\\w$]*(?:password|token|secret)[\\w$]*\\s*[:=]\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
             snip=snip.replaceAll("[\"'][A-Za-z0-9+/=_-]{32,}[\"']","'[REDACTED-LONG]'");
             snip=snip.replaceAll("\\?[^\\s\"']*","?[REDACTED-QUERY]");
             if(!out.contains(snip))out.add(snip);
