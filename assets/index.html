@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- style-src-attr: app.js كان يولّد أنماطًا مضمّنة (عرض شريط الباقة/هوامش)؛ بدونه ينكسر الشريط.
+     إن خلت النسخة النهائية منه تمامًا يُحذف هذا البند. أوراق الأنماط والسكربتات مقيدة بـ 'self'، ولا اتصال شبكي. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; img-src 'self' data:; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#10181f">
+<meta name="description" content="راوتري الذكي — نسخة تجريبية لإدارة الراوتر والباقة والأجهزة">
+<title>راوتري الذكي</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip-link" href="#screens">تخطَّ إلى المحتوى</a>
+
+<!-- الغلاف اللاصق يبقي العنوان وشريط Demo ظاهرين أثناء التمرير -->
+<div class="app-chrome">
+  <header class="topbar">
+    <div class="topbar-text">
+      <h1>راوتري الذكي</h1>
+      <p class="sub">مستشارك الهادئ لشبكة البيت</p>
+    </div>
+    <!-- aria-pressed=true لأن الوضع الافتراضي ليلي؛ على app.js مزامنته في applyTheme عند التبديل/الاسترجاع -->
+    <button type="button" id="themeBtn" class="iconbtn" aria-label="الوضع الليلي" aria-pressed="true"><span aria-hidden="true">🌙</span></button>
+  </header>
+  <div class="demo-strip" role="note" aria-label="تنبيه: نسخة تجريبية">
+    <span class="demo-pill" dir="ltr">DEMO</span>
+    <span>وضع Demo شغال من غير شبكة والأرقام توضيحية — والربط الحقيقي اختياري من «المزيد».</span>
+  </div>
+</div>
+
+<noscript>
+  <div class="noscript" role="alert">التطبيق محتاج تفعيل JavaScript عشان يعرض الشاشات ويشتغل. فعّله من إعدادات المتصفح وبعدين حدّث الصفحة.</div>
+</noscript>
+
+<div id="strangerAlert" class="alert hidden" role="alert">
+  <span class="alert-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r="0.4" fill="currentColor"/></svg>
+  </span>
+  <div class="alert-text">
+    <strong>جهاز غريب ظهر على الشبكة</strong>
+    <p id="strangerInfo"></p>
+  </div>
+  <div class="row">
+    <button type="button" id="strangerBlock" class="btn danger">حظر</button>
+    <button type="button" id="strangerAllow" class="btn ghost">سماح</button>
+  </div>
+</div>
+
+<main id="screens" tabindex="-1">
+  <!-- هيكل تحميل أولي؛ app.js يستبدله بمحتوى الرئيسية عند أول رسم -->
+  <section class="screen active" id="screen-home" aria-label="الرئيسية">
+    <p class="sr-only" role="status">جاري تجهيز حالة الشبكة…</p>
+    <div class="card skeleton-card" aria-hidden="true">
+      <div class="skeleton-line skeleton-title"></div>
+      <div class="skeleton-line skeleton-wide"></div>
+      <div class="skeleton-grid">
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+      </div>
+      <div class="skeleton-line"></div>
+      <div class="skeleton-line skeleton-short"></div>
+    </div>
+    <div class="card skeleton-card" aria-hidden="true">
+      <div class="skeleton-line skeleton-title"></div>
+      <div class="skeleton-line skeleton-wide"></div>
+      <div class="skeleton-bar"></div>
+      <div class="skeleton-line skeleton-short"></div>
+    </div>
+  </section>
+  <section class="screen" id="screen-devices" aria-label="الأجهزة"></section>
+  <section class="screen" id="screen-quota" aria-label="الباقة"></section>
+  <section class="screen" id="screen-assistant" aria-label="المساعد"></section>
+  <section class="screen" id="screen-more" aria-label="المزيد"></section>
+</main>
+
+<nav class="bottomnav" aria-label="التنقل الرئيسي">
+  <button type="button" data-screen="home" class="active">
+    <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 11.5 12 4l8 7.5"/><path d="M6.5 9.5V20h11V9.5"/><path d="M10 20v-5h4v5"/></svg></span>
+    <span>الرئيسية</span>
+  </button>
+  <button type="button" data-screen="devices">
+    <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.8h2"/></svg></span>
+    <span>الأجهزة</span>
+  </button>
+  <button type="button" data-screen="quota">
+    <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 20h16"/><path d="M7 20v-6"/><path d="M12 20V9"/><path d="M17 20V5"/></svg></span>
+    <span>الباقة</span>
+  </button>
+  <button type="button" data-screen="assistant">
+    <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/></svg></span>
+    <span>المساعد</span>
+  </button>
+  <button type="button" data-screen="more">
+    <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg></span>
+    <span>المزيد</span>
+  </button>
+</nav>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalBody">
+  <div class="modal-card">
+    <h2 id="modalTitle"></h2>
+    <p id="modalBody"></p>
+    <div class="row end">
+      <button type="button" id="modalCancel" class="btn ghost">إلغاء</button>
+      <button type="button" id="modalOk" class="btn primary">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+<script src="app.js"></script>
+</body>
+</html>
