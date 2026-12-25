@@ -26,10 +26,23 @@ public final class RouterCore {
         Result(String v, List<String> s, String d) { verdict=v; steps=s; detail=d; }
     }
     static final long COOLDOWN_MS = 30000L; // safety pause, not a protocol claim
-    static final long TOTAL_DEADLINE_MS = 25000L;
+    /* Time budget (D5): one deadline for the whole session, 45s.
+     * Nominal requests: 1 login page + up to 12 external scripts + 1 token
+     * + 1 POST + 1 verify = 16 request() calls; each may follow up to 6
+     * same-origin redirects, so the raw-socket worst case is far larger,
+     * which is exactly why the total deadline, not a per-request sum, is
+     * the bound: timeout() caps every connect (<=4s) and read (<=6s) by
+     * the time left, so no sequence can exceed ~45s in total.
+     * Script fetching stops before starting a script when <9s remain
+     * (POST_RESERVE_MS): the user then sees unknown-form ("router answered
+     * but reading its scripts would eat the login's time; nothing sent"),
+     * never "unreachable". Timeout before the page answers = unreachable;
+     * after the page but before POST = unknown-form; after POST =
+     * unknown-session (the router may have received the attempt). */
+    static final long TOTAL_DEADLINE_MS = 45000L;
+    static final long POST_RESERVE_MS = 9000L; // never spend the login's time on scripts
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     private static volatile long lastPostAtMs = 0L;
-    static void steps0(Listener l){}
     static void resetGuardForTest() { IN_FLIGHT.set(false); lastPostAtMs = 0L; }
     public static long cooldownRemainingMs() {
         long left = COOLDOWN_MS - (System.currentTimeMillis() - lastPostAtMs);
@@ -52,9 +65,21 @@ public final class RouterCore {
     public interface CertPinStore { String get(String host); void put(String host,String pin); }
     static volatile CertPinStore certPinStore;
     public static void setCertPinStore(CertPinStore store){certPinStore=store;}
+    /** Single source of truth for "can we speak cleartext HTTP to this host".
+     * The UI asks this before filling the address box, so it never fills an
+     * address the core will then refuse. */
+    public static boolean isAllowedGateway(String host){
+        return host!=null && isPrivateIpv4(host.trim()) && CLEARTEXT_GATEWAYS.contains(host.trim());
+    }
     public static Result connect(String ip, String user, String pass, Listener listener) {
         String host = ip == null ? "" : ip.trim();
-        if(isPrivateIpv4(host)&&!CLEARTEXT_GATEWAYS.contains(host)){steps0(listener);List<String> st=new ArrayList<>();st.add("العنوان المحلي ده خارج قائمة بوابات HTTP المسموحة في التطبيق.");return new Result("rejected",st,"مش هنفتح HTTP لعناوين عشوائية. استخدم عنوان بوابة الواي فاي المكتشف أو أضفه بعد مراجعة أمنية.");}
+        if(isPrivateIpv4(host)&&!isAllowedGateway(host)){
+            List<String> st=new ArrayList<>();
+            st.add("رفضنا العنوان "+host+" قبل أي اتصال: هو عنوان محلي، لكنه مش من عناوين البوابات اللي التطبيق بيسمح لها بـHTTP.");
+            return new Result("rejected",st,"السبب: قيد أمني مقصود، ومش بيتغير من جوه التطبيق. العناوين المسموحة: "
+                +String.join("، ",CLEARTEXT_GATEWAYS)
+                +". الخطوة الجاية: لو راوترك على عنوان من دول اكتبه أو اكتشفه من الشبكة؛ لو على عنوان تاني فمحتاج إصدار جديد يضيفه بعد مراجعة، وما اتبعتش أي بيانات.");
+        }
         List<String> steps = new ArrayList<>();
         if (!isPrivateIpv4(host)) {
             steps.add("رفضنا العنوان: الربط الحقيقي لعناوين الشبكة المحلية فقط.");
@@ -139,6 +164,7 @@ public final class RouterCore {
         URI base; final String user; final String pass; final Listener listener; final List<String> steps;
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
         final Transport transport; boolean postSubmitted=false; String inlineScripts="";
+        boolean pageFetched=false; boolean scriptsReserveStopped=false;
         Session(URI b,String u,String p,Listener l,List<String>s,Transport t){base=b;user=u;pass=p;listener=l;steps=s;transport=t;}
         void stage(String id,String msg){ steps.add(msg); if(listener!=null) listener.stage(id,msg); }
         int timeout(int cap) throws IOException {
@@ -193,7 +219,7 @@ public final class RouterCore {
                 if(r.location==null||r.location.trim().isEmpty()) return r;
                 URI next=resolveAgainst(uri,r.location.trim());
                 if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فرفضنا متابعته."); throw new SecurityException("redirect leaves router origin");}
-                if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),"/",null,null);}
+                if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),base.getPath()==null||base.getPath().isEmpty()?"/":base.getPath(),null,null);}
                 if((r.code==307||r.code==308)&&"POST".equals(method)) return r; // never resend credentials/body on redirect
                 String m=method; byte[] b=body;
                 if(r.code==303 || ((r.code==301||r.code==302)&&"POST".equals(method))){m="GET";b=null;}
@@ -205,6 +231,7 @@ public final class RouterCore {
             try {
                 stage("reachability","بنحاول نوصل لصفحة الراوتر على "+base.getHost()+" …");
                 Resp page=request("GET",base,null,null,false);
+                pageFetched=true;
                 String title=titleOf(page.body);
                 stage("fetch-form","الراوتر رد (HTTP "+page.code+")"+(title.isEmpty()?"":" — "+title)+".");
                 steps.add(diagnostics(page,null));
@@ -213,7 +240,9 @@ public final class RouterCore {
                 if(form==null) return done("no-login-form","وصلنا لجهاز، لكن ما لقيناش نموذج دخول معروف، فما بعتنا أي بيانات. تأكد من المتصفح أن العنوان ده راوترك.");
                 String scripts=fetchScripts(page);
                 for(String fx:fixtureSnippets(inlineScripts)) steps.add("fixture منقاة: "+fx);
-                if(scripts==null) return done("unknown-form","سكريبتات صفحة الدخول غير مكتملة القراءة (عدد أو حجم أو رد غير ناجح)، فالأدلة ناقصة وما بعتنا أي بيانات بدل التخمين.");
+                if(scripts==null) return done("unknown-form",scriptsReserveStopped
+                    ? "الراوتر رد ووصلنا لصفحة الدخول، لكن قراءة سكريبتاتها كانت هتاكل وقت إرسال الدخول نفسه، فوقفنا قبل ما نبعت أي بيانات. الخطوة الجاية: استنى الراوتر يهدى وجرّب تاني وانت قريب منه."
+                    : "سكريبتات صفحة الدخول غير مكتملة القراءة (عدد أو حجم أو رد غير ناجح)، فالأدلة ناقصة وما بعتنا أي بيانات بدل التخمين. الخطوة الجاية: جرّب تاني، ولو اتكررت ابعت التشخيص الآمن للمراجعة.");
                 ScriptEvidence ev=analyzeScripts(scripts,form);
                 steps.add("أدلة السكريبتات: "+ev.summary()+".");
                 if(user==null||user.isEmpty()||pass==null||pass.isEmpty())
@@ -256,10 +285,11 @@ public final class RouterCore {
                 return v;
             } catch(SocketTimeoutException e){
                 if(postSubmitted) return done("unknown-session","انتهت المهلة بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
-                return done("unreachable","الراوتر ما ردش في الوقت المحدد. تأكد إنك على واي فاي البيت وقريب منه، واقفل بيانات الهاتف وVPN مؤقتًا.");
+                if(pageFetched) return done("unknown-form","الراوتر رد، لكن قراءة صفحته وسكريبتاته خدت وقت أطول من الميزانية، فما بعتنا أي بيانات. الخطوة الجاية: قرّب من الراوتر وجرّب تاني وهو مش مشغول.");
+                return done("unreachable","ما وصلناش للراوتر: ما ردش في الوقت المحدد. الخطوة الجاية: تأكد إنك على واي فاي البيت وقريب منه، واقفل بيانات الهاتف وVPN مؤقتًا، وبعدين جرّب تاني.");
             } catch(SecurityException e){
                 if(postSubmitted) return done("unknown-session","الراوتر استلم إرسال الدخول ثم طلب تحويلًا لعنوان خارجي، فما تابعناش التحويل والنتيجة مجهولة. ما تكررش بسرعة؛ استنى فترة الحماية وجرّب المتصفح.");
-                return done("rejected","رفضنا خطوة كانت هتخرج بره عنوان الراوتر نفسه، وما بعتنا بيانات دخول لجهة تانية.");
+                return done("rejected","ما كملناش المحاولة: الراوتر طلب تحويلنا لعنوان مختلف عن عنوانه نفسه، فوقفنا قبل ما نبعت أي بيانات دخول لجهة تانية. الخطوة الجاية: تأكد من المتصفح إن العنوان ده راوترك فعلًا، ولو أيوه ابعت التشخيص الآمن للمراجعة.");
             } catch(Exception e){
                 if(postSubmitted) return done("unknown-session","حصل خطأ بعد إرسال الدخول، فالنتيجة مجهولة وقد يكون الراوتر استلم المحاولة. ما تكررش بسرعة.");
                 steps.add("حصل خطأ أثناء المحاولة ("+e.getClass().getSimpleName()+").");
@@ -269,7 +299,7 @@ public final class RouterCore {
         Result done(String v,String d){ return new Result(v,steps,d); }
         Result verdict(Resp after){
             Form f=chooseForm(after.body);
-            boolean loginAgain=f!=null && f.hasPassword();
+            boolean loginAgain=f!=null && f.isLoginForm();
             String low=after.body.toLowerCase(Locale.ROOT);
             // Word boundaries: "want"/"unwanted" must not count as WAN, and
             // scattered substrings are not session proof. Require a logout
@@ -278,10 +308,16 @@ public final class RouterCore {
             int structural=0;
             for(String w:new String[]{"dsl","wan","wlan"}) if(Pattern.compile("\\b"+w+"\\b").matcher(low).find()) structural++;
             boolean marker=logoutWord&&structural>=2;
+            // A login page framed in an iframe is not session proof either:
+            // the framed document was not fetched/verified, so success must
+            // not be claimed from the outer page's markers alone.
+            boolean iframeLogin=Pattern.compile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*[\"''][^\"'']*login[^\"'']*[\"'']")
+                .matcher(after.body).find();
             if(after.code==401||after.code==403) return done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             if(after.code<200||after.code>=400) return done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
-            if(!loginAgain && marker) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
+            if(!loginAgain && marker && !iframeLogin) return done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
             if(loginAgain) return done("login-failed","لسه نموذج الدخول ظاهر، فالدخول ما نجحش. ممكن البيانات أو صيغة الفيرموير مختلفة، أو الدخول مقفول مؤقتًا. استنى دقيقة، وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي — وجرّب المتصفح للتأكد.");
+            if(iframeLogin) return done("unknown-session","الصفحة فيها إطار iframe لصفحة دخول، فمش هنقول نجح من علامات الصفحة الخارجية لوحدها. الخطوة الجاية: جرّب الدخول من المتصفح للتأكد، وابعت التشخيص الآمن للمراجعة.");
             return done("unknown-session","اختفى نموذج الدخول لكن ما لقيناش علامة جلسة داخلية مؤكدة، فمش هنقول نجح. ابعت التشخيص الآمن ده للمراجعة.");
         }
         String fetchScripts(Resp page){
@@ -308,6 +344,11 @@ public final class RouterCore {
                 URI u; try{u=resolveAgainst(scriptBase,decodeEntities(raw.trim()));}catch(Exception e){steps.add(label+"مسار غير صالح — غير مكتمل.");complete=false;continue;}
                 if(!sameOrigin(base,u)){steps.add(label+safeTarget(u)+" — خارجي مرفوض، لم يُجلب.");complete=false;continue;}
                 if(i>=12){steps.add(label+safeTarget(u)+" — لم يُجلب لتجاوز حد 12.");continue;}
+                long leftMs=(deadline-System.nanoTime())/1000000L;
+                if(leftMs<POST_RESERVE_MS){
+                    steps.add(label+safeTarget(u)+" — وقفنا جلب السكريبتات لتوفير وقت إرسال الدخول.");
+                    scriptsReserveStopped=true; complete=false; break;
+                }
                 try{ Resp r=request("GET",u,null,page.uri,false);
                     long bytes=r.body.getBytes(StandardCharsets.UTF_8).length;
                     String reason=r.truncated?"مقطوع عند حد القراءة":(r.code<200||r.code>=300?"رد غير ناجح":"مكتمل");
@@ -382,6 +423,11 @@ public final class RouterCore {
         String action=""; String method="POST"; final List<Field> fields=new ArrayList<>();
         boolean has(String n){for(Field f:fields)if(f.name.equals(n))return true;return false;}
         boolean hasPassword(){for(Field f:fields)if(f.type.equals("password")||f.name.equals("Frm_Password"))return true;return false;}
+        /** The login form specifically, not any form with a password box
+         * (a post-login "change password" form must not read as failure). */
+        boolean isLoginForm(){
+            return has("Frm_Username")&&(has("Frm_Password")||has("FakePasPassword"));
+        }
     }
     static boolean hasField(List<Field> fs,String n){for(Field f:fs)if(f.name.equals(n))return true;return false;}
     static Map<String,String> attrs(String s){
@@ -465,11 +511,14 @@ public final class RouterCore {
     /** One webSubmitForm.addParameter(name, expr) with a classified value
      * source. kind: user | hash | token | literal | form:<field> | unknown. */
     static final class ScriptField{
-        final String name,kind,value;
-        ScriptField(String n,String k,String v){name=n;kind=k;value=v==null?"":v;}
+        final String name,value,expr; String kind; // kind may be reclassified once the formula is proven
+        ScriptField(String n,String k,String v){this(n,k,v,"");}
+        ScriptField(String n,String k,String v,String e){name=n;kind=k;value=v==null?"":v;expr=e==null?"":e;}
     }
     static final class ScriptEvidence{
         String tokenEndpoint; Formula formula; String fakeValue;
+        boolean frmPasswordHashWritten=false; // script provably writes the hash into Frm_Password
+        final Map<String,String> literalVars=new LinkedHashMap<>(); // e.g. _sessionTOKEN='...' page literal
         final Map<String,String> assignments=new LinkedHashMap<>();
         // webSubmitForm contract (Ahmed's real V3.5 fixture): the browser
         // builds Username/Password via addParameter instead of submitting
@@ -510,7 +559,7 @@ public final class RouterCore {
         if(endpoints.size()==1)ev.tokenEndpoint=endpoints.iterator().next();
         // Literal assignments only: selector immediately followed by .val("x")
         // or .value="x". A .val() getter is not an assignment and is ignored.
-        for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","IF_LogOff","_LuQUID_AccessDeviceRadio")){
+        for(String name:Arrays.asList("action","frashnum","Frm_Logintoken","_sessionToken","_sessionTOKEN","IF_LogOff","_LuQUID_AccessDeviceRadio")){
             Set<String> vals=new LinkedHashSet<>();
             Matcher m=Pattern.compile("(?is)(?:\\$\\(\\s*[\"']#?"+Pattern.quote(name)+"[\"']\\s*\\)\\s*\\.val\\(\\s*[\"']([^\"']*)[\"']\\s*\\)|(?:getElementById\\(\\s*[\"']"+Pattern.quote(name)+"[\"']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?"+Pattern.quote(name)+")\\s*\\.value\\s*=(?!=)\\s*[\"']([^\"']*)[\"'])").matcher(s);
             while(m.find())vals.add(m.group(1)!=null?m.group(1):m.group(2));
@@ -564,6 +613,30 @@ public final class RouterCore {
             String a=bareAssign.group(2).toLowerCase(Locale.ROOT),b=bareAssign.group(3).toLowerCase(Locale.ROOT);
             if(frmPassVars.contains(a)&&xmlTextVars.contains(b))bareHashVars.add(bareAssign.group(1).toLowerCase(Locale.ROOT));
         }
+        // _sessionTOKEN page literal: var _sessionTOKEN='...' (unique only).
+        // It is a value the page itself hands out, so addParameter with it is
+        // a literal field, never "unknown" blocking webSubmitComplete().
+        for(String vn:new String[]{"_sessionTOKEN","_sessionToken"}){
+            Set<String> vals=new LinkedHashSet<>();
+            Matcher lm=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?"+Pattern.quote(vn)+"\\s*=(?!=)\\s*[\"'']([^\"'']*)[\"'']").matcher(s);
+            while(lm.find())vals.add(lm.group(1));
+            if(vals.size()==1)ev.literalVars.put(vn,vals.iterator().next());
+        }
+        // Hash-write proof: the script actually writes a hash variable (or a
+        // sha256(...) expression) into Frm_Password. Without this write,
+        // addParameter('Password', $('#Frm_Password').val()) reads whatever
+        // the user typed and stays "unknown" (D2 tightening).
+        Set<String> hashVarsAll=new LinkedHashSet<>(bareHashVars);
+        Matcher hvm=Pattern.compile("(?is)(?:var\\s+|let\\s+|const\\s+)?([A-Za-z_$][\\w$]*)\\s*=(?!=)\\s*(?:CryptoJS\\.)?sha256\\s*\\(").matcher(s);
+        while(hvm.find())hashVarsAll.add(hvm.group(1).toLowerCase(Locale.ROOT));
+        String frmSel="(?:\\$\\(\\s*[\"']#?Frm_Password[\"']\\s*\\)|getElementById\\(\\s*[\"'']Frm_Password[\"'']\\s*\\)|(?:document\\.[A-Za-z_$][\\w$]*\\.)?Frm_Password)";
+        Matcher fw=Pattern.compile("(?is)"+frmSel+"\\s*(?:\\.val\\(\\s*([^)]*?)\\)|\\.value\\s*=(?!=)\\s*([^;]+))").matcher(s);
+        while(fw.find()){
+            String rhs=(fw.group(1)!=null?fw.group(1):fw.group(2)).trim();
+            if(rhs.isEmpty())continue;
+            if(rhs.toLowerCase(Locale.ROOT).contains("sha256(")||hashVarsAll.contains(rhs.toLowerCase(Locale.ROOT)))
+                ev.frmPasswordHashWritten=true;
+        }
         parseWebSubmit(s,form,ev,bareHashVars,frmPassVars,xmlTextVars);
         boolean bareTied=false;
         for(ScriptField sf:ev.scriptFields)if(sf.kind.equals("hash"))bareTied=true;
@@ -613,6 +686,15 @@ public final class RouterCore {
             Formula f=new Formula(aTok,upper);formulas.add(f.toString());found=f;
         }
         if(formulas.size()==1&&found!=null)ev.formula=found;
+        // addParameter('Password', $('#Frm_Password').val()) is the hash slot
+        // ONLY when the formula is proven AND the script actually writes the
+        // hash into Frm_Password first. Otherwise it reads what the user
+        // typed and stays "unknown", blocking submission. FakePasPassword
+        // always stays unknown for the same reason.
+        if(ev.formula!=null&&ev.frmPasswordHashWritten){
+            for(ScriptField sf:ev.scriptFields)
+                if(sf.kind.equals("unknown")&&isFrmPasswordExpr(sf.expr))sf.kind="hash";
+        }
         return ev;
     }
     /** Parse webSubmitForm usage: object creation, every addParameter in
@@ -643,6 +725,13 @@ public final class RouterCore {
                 ev.proveScriptAction("");
         }
         if(!ev.webSubmitPresent&&s.contains("addParameter"))ev.webSubmitPresent=true; // present but object unproven
+        if(objs.isEmpty()){
+            // Receiver discovery: addParameter calls with no visible
+            // constructor still get classified (action stays unproven, so
+            // webSubmitComplete() still fails closed without a definition).
+            Matcher recv=Pattern.compile("(?is)\\b([A-Za-z_$][\\w$]*)\\s*\\.\\s*addParameter\\s*\\(").matcher(s);
+            while(recv.find())if(!objs.contains(recv.group(1)))objs.add(recv.group(1));
+        }
         for(String obj:objs){
             String q=Pattern.quote(obj);
             Matcher ap=Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*addParameter\\s*\\(").matcher(s);
@@ -654,7 +743,7 @@ public final class RouterCore {
                     ev.scriptFields.add(new ScriptField("?","unknown",""));continue;
                 }
                 String name=args.get(0).trim(); name=name.substring(1,name.length()-1);
-                ev.scriptFields.add(classifyScriptField(name,args.get(1).trim(),form,hashVars,xmlTextVars));
+                ev.scriptFields.add(classifyScriptField(name,args.get(1).trim(),form,hashVars,xmlTextVars,ev.literalVars));
             }
             Matcher sa=Pattern.compile("(?is)\\b"+q+"\\s*\\.\\s*(?:setAction|setUrl|setURL)\\s*\\(\\s*[\"']([^\"']*)[\"']\\s*\\)").matcher(s);
             while(sa.find())ev.proveScriptAction(sa.group(1));
@@ -668,11 +757,20 @@ public final class RouterCore {
         if(objs.size()>1&&!ev.scriptFields.isEmpty())
             ev.scriptFields.add(new ScriptField("?","unknown",""));
     }
-    static ScriptField classifyScriptField(String name,String expr,Form form,Set<String> hashVars,Set<String> xmlTextVars){
+    static boolean isFrmPasswordExpr(String expr){
+        return expr!=null&&Pattern.compile("(?is)^\\s*(?:\\$\\s*\\(\\s*[\"']#?Frm_Password[\"']\\s*\\)\\s*\\.val\\(\\s*\\)"
+            +"|getElementById\\(\\s*[\"']Frm_Password[\"']\\s*\\)\\s*\\.value"
+            +"|(?:document\\.[A-Za-z_$][\\w$]*\\.)?Frm_Password\\s*\\.value)\\s*$")
+            .matcher(expr).find();
+    }
+    static ScriptField classifyScriptField(String name,String expr,Form form,Set<String> hashVars,Set<String> xmlTextVars,Map<String,String> literalVars){
         String low=expr.toLowerCase(Locale.ROOT);
         if(expr.matches("[\"'][^\"']*[\"']"))return new ScriptField(name,"literal",expr.substring(1,expr.length()-1));
         if(expr.matches("-?[0-9]+"))return new ScriptField(name,"literal",expr);
         if(hashVars.contains(low))return new ScriptField(name,"hash","");
+        // Page-literal variable (e.g. _sessionTOKEN): literal, not unknown.
+        if(literalVars!=null&&literalVars.containsKey(expr.trim()))
+            return new ScriptField(name,"literal",literalVars.get(expr.trim()));
         if(xmlTextVars.contains(low))return new ScriptField(name,"token","");
         if(low.contains("frm_username"))return new ScriptField(name,"user","");
         // $("#Field").val() / getElementById('Field').value / Field.value
@@ -681,7 +779,7 @@ public final class RouterCore {
             String fn=firstNonNull(fm.group(1),fm.group(2),fm.group(3));
             if(fn.equals("Frm_Username"))return new ScriptField(name,"user","");
             // Password fields are never copied raw; only the proven hash.
-            if(fn.equals("Frm_Password")||fn.equals("FakePasPassword"))return new ScriptField(name,"unknown","");
+            if(fn.equals("Frm_Password")||fn.equals("FakePasPassword"))return new ScriptField(name,"unknown","",expr);
             if(form!=null&&form.has(fn))return new ScriptField(name,"form:"+fn,"");
         }
         return new ScriptField(name,"unknown","");
@@ -749,6 +847,12 @@ public final class RouterCore {
             if(out.size()>=12)break;
             int[] sp=spans.get(i);
             String snip=s.substring(sp[0],Math.min(sp[1],sp[0]+caps.get(i))).replaceAll("\\s+"," ").trim();
+            // Structural first: any short variable/property assigned a
+            // literal, whatever its name (var p='...'), and any long literal
+            // handed to addParameter under a non-password name.
+            snip=snip.replaceAll("(?i)([A-Za-z_$][\\w$]{0,20}\\s*=\\s*)[\"'][^\"']{6,}[\"']","$1'[REDACTED]'");
+            snip=snip.replaceAll("(?i)([A-Za-z_$][\\w$]{0,20}\\s*:\\s*)[\"'][^\"']{6,}[\"']","$1'[REDACTED]'");
+            snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*[\"']\\s*,\\s*)[\"'][^\"']{8,}[\"']","$1'[REDACTED]'");
             snip=snip.replaceAll("(?i)(addParameter\\s*\\(\\s*[\"'][^\"']*(?:password|passwd|pwd|token|secret|key)[^\"']*[\"']\\s*,\\s*)[\"'][^\"']*[\"']","$1'[REDACTED]'");
             snip=snip.replaceAll("(?i)(password|passwd|pwd|token|secret|key)(\\s*[:=]\\s*)[\"'][^\"']*[\"']","$1$2'[REDACTED]'");
             snip=snip.replaceAll("[\"'][A-Za-z0-9+/=_-]{32,}[\"']","'[REDACTED-LONG]'");
@@ -852,7 +956,14 @@ public final class RouterCore {
         if(!norm.startsWith("/")) norm="/"+norm;
         return new URI(page.getScheme(),null,page.getHost(),page.getPort(),norm,rel.getQuery(),null);
     }
-    static boolean isHttpsUpgrade(URI a,URI b){return "http".equalsIgnoreCase(a.getScheme())&&"https".equalsIgnoreCase(b.getScheme())&&a.getHost()!=null&&a.getHost().equalsIgnoreCase(b.getHost())&&port(a)==80&&port(b)==443;}
+    /** Same-host HTTP->HTTPS upgrade on any port pair (80->443, 8080->8443,
+     * same port): the host is the router itself and TLS pinning still
+     * applies. A different host is never an upgrade. */
+    static boolean isHttpsUpgrade(URI a,URI b){
+        if(a==null||b==null)return false;
+        if(!("http".equalsIgnoreCase(a.getScheme())&&"https".equalsIgnoreCase(b.getScheme())))return false;
+        return a.getHost()!=null&&a.getHost().equalsIgnoreCase(b.getHost());
+    }
     static boolean allowedTransition(URI a,URI b){return sameOrigin(a,b)||isHttpsUpgrade(a,b);}
     static String spkiPin(X509Certificate cert)throws Exception{byte[] d=MessageDigest.getInstance("SHA-256").digest(cert.getPublicKey().getEncoded());return "sha256/"+Base64.getEncoder().encodeToString(d);}
     // TOFU pinning: first self-signed cert for this exact router host is
@@ -861,14 +972,16 @@ public final class RouterCore {
     // and a changed key fails closed. Reset by clearing app data.
     static void applyTlsPinning(HttpsURLConnection c,URI uri,List<String> steps)throws Exception{
         final String host=uri.getHost();
+        final CertPinStore store=certPinStore;
+        if(store==null)throw new CertificateException("cert pin store not configured"); // fail closed, never trust-all
         TrustManager[] tms={new X509TrustManager(){
             public void checkClientTrusted(X509Certificate[] chain,String auth)throws CertificateException{throw new CertificateException("client certs not accepted");}
             public void checkServerTrusted(X509Certificate[] chain,String auth)throws CertificateException{
                 if(chain==null||chain.length==0)throw new CertificateException("empty chain");
                 try{chain[0].checkValidity();}catch(Exception e){throw new CertificateException("router cert expired/not yet valid");}
                 String pin; try{pin=spkiPin(chain[0]);}catch(Exception e){throw new CertificateException("pin failed");}
-                CertPinStore store=certPinStore; String known=store==null?null:store.get(host);
-                if(known==null){ if(store!=null)store.put(host,pin); steps.add("شهادة الراوتر ذاتية التوقيع غالبًا؛ ثبّتناها أول استخدام (TOFU) لـ"+host+" بصمة "+pin+"، وأي تغيير بعد كده هيترفض."); }
+                String known=store.get(host);
+                if(known==null){ store.put(host,pin); steps.add("شهادة الراوتر ذاتية التوقيع غالبًا؛ ثبّتناها أول استخدام (TOFU) لـ"+host+" بصمة "+pin+"، وأي تغيير بعد كده هيترفض."); }
                 else if(!known.equals(pin)) throw new CertificateException("router cert pin mismatch");
             }
             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}

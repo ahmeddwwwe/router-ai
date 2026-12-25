@@ -137,10 +137,15 @@ public class MainActivity extends Activity {
     }
     @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        // SPA back: the UI closes an open dialog first, then returns to the
+        // home screen; only when it reports "not handled" do we leave.
+        // (WebView history alone would exit the app from any screen/dialog.)
+        webView.evaluateJavascript(
+            "window.__routerBack ? window.__routerBack() : false",
+            new android.webkit.ValueCallback<String>() {
+                @Override public void onReceiveValue(String handled) {
+                    if (!"true".equals(handled)) MainActivity.super.onBackPressed();
+                }
+            });
     }
 }

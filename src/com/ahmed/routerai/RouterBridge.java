@@ -64,6 +64,11 @@ public class RouterBridge {
         return "";
     }
     @JavascriptInterface public long cooldownMs(){ return RouterCore.cooldownRemainingMs(); }
+    /** Same allowlist the core enforces, so the UI never fills/refuses late. */
+    @JavascriptInterface public boolean isAllowedGateway(String host){ return RouterCore.isAllowedGateway(host); }
+    /** Export writes to Downloads via MediaStore, which needs API 29+.
+     * The UI asks first instead of offering a button that always fails. */
+    @JavascriptInterface public boolean canExport(){ return Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q; }
     @JavascriptInterface public String lastExportError(){ return lastExportError; }
     @JavascriptInterface public boolean saveExport(String payload){
         lastExportError="";
@@ -126,33 +131,6 @@ public class RouterBridge {
             } finally { try{cm.bindProcessToNetwork(null);}catch(Exception ignored){} }
           } finally { CONNECT_GUARD.set(false); }
         }}).start();
-    }
-    // Full JSON string escaping: quotes, backslash, all control chars,
-    // and JS line separators. The previous version missed \t and other
-    // control characters, which could break/invalid the delivered JSON.
-    private static String esc(String s){
-        if(s==null)return "";
-        StringBuilder out=new StringBuilder(s.length()+16);
-        for(int i=0;i<s.length();i++){char c=s.charAt(i);
-            switch(c){
-                case '"': out.append("\\\""); break;
-                case '\\': out.append("\\\\"); break;
-                case '\n': out.append("\\n"); break;
-                case '\r': out.append("\\r"); break;
-                case '\t': out.append("\\t"); break;
-                case '\b': out.append("\\b"); break;
-                case '\f': out.append("\\f"); break;
-                case '<': out.append("\\u003c"); break;
-                case '>': out.append("\\u003e"); break;
-                case '&': out.append("\\u0026"); break;
-                case '\u2028': out.append("\\u2028"); break;
-                case '\u2029': out.append("\\u2029"); break;
-                default:
-                    if(c<0x20) out.append(String.format("\\u%04x",(int)c));
-                    else out.append(c);
-            }
-        }
-        return out.toString();
     }
     // Defense in depth: JS already sanitizes, but native export never
     // writes known secret patterns verbatim to Downloads.
