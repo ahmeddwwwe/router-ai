@@ -166,16 +166,16 @@ const CMD_TEMPLATES = [
   () => ["النت بطيء ليه؟", "diagnose_slow", null],
   () => ["النت بيقطع", "diagnose_slow", null],
   () => ["مين متصل دلوقتي؟", "list_devices", null],
-  () => ["اعادة تشغيل الراوتر", "reboot", null],
-  () => ["رستر الراوتر", "reboot", null],
-  () => ["ريستارت الراوتر", "reboot", null],
+  () => ["اعادة تشغيل الراوتر", "removed_control", null],
+  () => ["رستر الراوتر", "removed_control", null],
+  () => ["ريستارت الراوتر", "removed_control", null],
   () => ["غير باسورد الواي فاي", "change_wifi_password", null],
   () => ["غير اسم الشبكة لـ MyNet5", "change_wifi_name", null],
   () => ["غير DNS لجوجل", "change_dns", null],
   () => ["غير دي ان اس لكلاود فلير", "change_dns", null],
   () => ["اقطع النت عن الكل", "cut_all", null],
   () => ["افصل النت عن كل الأجهزة", "cut_all", null],
-  () => ["ضبط المصنع", "factory_reset", null],
+  () => ["ضبط المصنع", "removed_control", null],
   () => ["شغل شبكة الضيوف", "guest_on", null],
   () => ["اقفل شبكة الضيوف", "guest_off", null],
   () => ["اختبار سرعة", "speed_test", null],
@@ -201,7 +201,7 @@ for (let i = 0; i < 800; i++) {
 
 /* ---- 6) Sensitive-action confirmation: explicit table, 200 ---- */
 const CONFIRM_TABLE = {
-  block_device: true, factory_reset: true, reboot: true, cut_all: true,
+  block_device: true, factory_reset: false, reboot: false, removed_control: false, cut_all: true,
   change_wifi_password: true, change_wifi_name: true, change_dns: true,
   change_pppoe: true,
   unblock_device: false, set_speed_limit: false, set_mode: false,
@@ -796,13 +796,15 @@ for(const [name,ok] of [
   ["fake == not assignment", routerBridge.includes("(?!=)")],
   ["fetchScripts fail closed >12", routerBridge.includes("srcs.size()>12")],
   ["no Date.parse cookie", !routerBridge.includes("Date.parse(")],
-  ["export redaction native+js", routerBridge.includes("redactExport") && js.includes("redactSecrets(v)")],
+  ["export redaction values+JsonCheck native refuses only", !routerBridgeFile.includes("redactExport") &&
+    routerBridgeFile.includes("JsonCheck.isValid(payload)") && routerBridgeFile.includes("export-json-invalid") &&
+    js.includes("serializeDiagnosticReport") && js.includes("JSON.parse(payload)")],
   ["chat session-only text", js.includes("المحادثة للجلسة الحالية فقط")],
   ["no misleading demo network text", !js.includes("من غير صلاحية شبكة")],
   ["core raw finally closes stream", routerCore.includes("} finally {") && routerCore.includes("in.close()") && routerCore.includes("c.disconnect()")],
   ["core no testLoopback/if(true)", !routerCore.includes("testLoopback") && !routerCore.includes("if(true)")],
   ["bridge LinkProperties gateway", routerBridgeFile.includes("getLinkProperties") && routerBridgeFile.includes("isDefaultRoute")],
-  ["bridge redact synced xox+arabic", routerBridgeFile.includes("xox[baprs]") && routerBridgeFile.includes("كلمة المرور")],
+  ["bridge assert synced xox+arabic comma", routerBridgeFile.includes("xox[baprs]") && routerBridgeFile.includes("،")],
   ["bridge saveExport reason", routerBridgeFile.includes("lastExportError") && js.includes("lastExportError()")],
   ["demo password crypto not Math.random", js.includes("crypto.getRandomValues") && !/generateDemoPassword[\s\S]{0,400}Math\.random/.test(js)],
   ["pushChat no save", !/function pushChat[\s\S]{0,200}save\(\);/.test(js)],
@@ -937,6 +939,72 @@ scenario("diagnostic", "verdict markers and postLogin inventory sanitised", () =
     rep.postLogin.pagesFetched===2&&rep.postLogin.pages[0].path==="/status"&&
     rep.postLogin.pagesSkipped[0].reason.includes("reboot")&&
     !str.includes("hunter2secret")&&!str.includes("session=xyz")||str;
+});
+scenario("diagnostic", "export JSON strict: quote newline backslash arabic comma secret redacted punctuation kept", () => {
+  const payload = L.serializeDiagnosticReport({
+    verdict: "unknown-form", attemptId: "attempt-1",
+    detail: "قال \"تمام\" \\ مسار\nسطر تاني، password=hunter2secret، وبعده كلام. token=tok12345.",
+    steps: ["الإرسال: POST /، الحقول: Username:hidden، Password:hidden، action:hidden، _sessionTOKEN:hidden."]
+  }, {});
+  const rep = JSON.parse(payload);
+  return rep.attempt.detail.includes('"تمام"') && rep.attempt.detail.includes("\\") &&
+    rep.attempt.detail.includes("\n") && rep.attempt.detail.includes("، وبعده كلام.") &&
+    rep.attempt.steps[0].message.endsWith("_sessionTOKEN:hidden.") &&
+    !payload.includes("hunter2secret") && !payload.includes("tok12345") || payload;
+});
+scenario("diagnostic", "message ending :token with no trailing space stays valid JSON", () => {
+  const payload = L.serializeDiagnosticReport({ verdict: "x", steps: [{ message: "آخرها:token" }] }, {});
+  const rep = JSON.parse(payload);
+  return rep.attempt.steps[0].message === "آخرها:token" || payload;
+});
+scenario("diagnostic", "structured fields five plus action and sentFields, at never null", () => {
+  const fields = [
+    {name:"IF_LogOff",type:"hidden"},{name:"_LuQUID_AccessDeviceRadio3",type:"radio"},
+    {name:"Frm_Username",type:"text"},{name:"Frm_Password",type:"password"},
+    {name:"FakePasPassword",type:"password"},{name:"action",type:"hidden"}];
+  const rep = L.buildDiagnosticReport({ verdict:"login-ok", attemptId:"a9", fields,
+    sentFields:["Username","Password","action","_sessionTOKEN"],
+    steps:["خطوة من Java", {stage:"x", message:"تانية"}] }, {});
+  return JSON.stringify(rep.attempt.fields) === JSON.stringify(fields) &&
+    JSON.stringify(rep.attempt.sentFields) === JSON.stringify(["Username","Password","action","_sessionTOKEN"]) &&
+    rep.attempt.fieldNames.includes("Frm_Password") && rep.attempt.fieldNames.includes("action") &&
+    rep.attempt.steps.every((st) => st.at !== null && st.atSource === "received") || JSON.stringify(rep.attempt);
+});
+scenario("diagnostic", "two attempts router activity no duplicates attemptId each", () => {
+  let a = {entries:[],dropped:0};
+  const e1 = [{attemptId:"a1",at:"2026-12-25T16:01:00Z",method:"GET",path:"/",status:200,durationMs:5,bytes:10},
+              {attemptId:"a1",at:"2026-12-25T16:01:01Z",method:"POST",path:"/",status:200,durationMs:6,bytes:20}];
+  const e2 = [{attemptId:"a2",at:"2026-12-25T16:03:00Z",method:"GET",path:"/",status:200,durationMs:5,bytes:10}];
+  a = L.appendRouterActivity(a, e1, "a1");
+  a = L.appendRouterActivity(a, e1, "a1"); // same result delivered again
+  a = L.appendRouterActivity(a, e2, "a2");
+  const router = a.entries.filter((e) => e.type === "router");
+  return router.length === 3 && router.filter((e) => e.method === "POST").length === 1 &&
+    router.every((e) => e.attemptId) && router[2].attemptId === "a2" || JSON.stringify(router);
+});
+scenario("diagnostic", "postLogin full inventory preserved in export", () => {
+  const rep = L.buildDiagnosticReport({verdict:"login-ok",steps:[],postLogin:{
+    firmware:"",budgetMs:15000,budgetStop:true,queue:["/wan"],checkedPaths:["/","/devices"],
+    pages:[{path:"/devices",status:200,bytes:99,contentType:"text/html",title:"Devices",tables:1,rows:2,
+      forms:[{action:"/go?x=1",method:"POST",fields:[{name:"Frm_Password",type:"password"}]}],
+      tablesDetail:[{rows:2,cols:2,headers:["MAC","IP"]}],
+      links:[{path:"/wan?session=xyz",kind:"a",external:false,text:"WAN"}],
+      looksLike:[{kind:"devices",heuristic:true,evidence:["mac-address"]}],
+      dataKind:"json",dataKeys:["devices"],dataPreview:"{\"devices\":[]}",
+      textPreview:"x".repeat(600)}],
+    pagesSkipped:[{path:"/reboot",reason:"مسار ممنوع: reboot"}]}},{});
+  const pg = rep.postLogin.pages[0];
+  return rep.postLogin.budgetStop === true && rep.postLogin.queue[0] === "/wan" &&
+    pg.forms[0].action === "/go" && pg.forms[0].fields[0].name === "Frm_Password" &&
+    pg.tablesDetail[0].headers[0] === "MAC" && pg.links[0].path === "/wan" &&
+    pg.looksLike[0].evidence[0] === "mac-address" && pg.dataKind === "json" &&
+    pg.textPreview.length === 600 && !JSON.stringify(rep).includes("session=xyz") || JSON.stringify(rep.postLogin);
+});
+scenario("diagnostic", "removed reboot factory controls UI and sensitive", () => {
+  return !js.includes('id="rebootBtn"') && !js.includes('id="factoryBtn"') &&
+    !L.SENSITIVE_ACTIONS.has("reboot") && !L.SENSITIVE_ACTIONS.has("factory_reset") &&
+    L.parseCommand("اعادة تشغيل الراوتر", []).action === "removed_control" &&
+    L.parseCommand("ضبط المصنع", []).action === "removed_control" || "removed controls still present";
 });
 scenario("diagnostic", "report with no attempt is honest", () => {
   const rep = L.buildDiagnosticReport(null, {});
