@@ -688,6 +688,8 @@ function redactSecrets(text) {
    same redaction as backup export, plus URL-query and hash stripping. */
 function stripDiagnosticSecrets(text) {
   return redactSecrets(text)
+    .replace(/(value\s*=\s*)"[^"]*"/gi, "$1<redacted>")
+    .replace(/(value\s*=\s*)'[^']*'/gi, "$1<redacted>")
     .replace(/(https?:\/\/[^\s"'?]+)\?[^\s"']*/gi, "$1")
     .replace(/\b[0-9a-f]{64}\b/gi, "<redacted-hash>")
     .replace(/((?:cookie|session(?:id)?|_sessiontoken)\s*[:=]\s*)\S+/gi, "$1<redacted>");
@@ -727,6 +729,22 @@ function buildDiagnosticReport(attempt, meta) {
   if (seg) for (const mm of seg[1].matchAll(/([A-Za-z_][\w.-]*):(?:hidden|text|password|radio|checkbox|submit|button|email|number|tel|search|url|date|time|file|image|reset)\b/g))
     if (!fieldNames.includes(mm[1])) fieldNames.push(mm[1]);
   if (!fieldNames.length) for (const f of knownFields) if (hay.includes(f)) fieldNames.push(f);
+  const verdictMarkers = (Array.isArray(a.verdictMarkers) ? a.verdictMarkers : []).slice(0, 20)
+    .map((x) => ({ type: clean(x && x.type || ""), location: clean(x && x.location || ""), sample: clean(x && x.sample || "", 300) }));
+  const pl = (a.postLogin && typeof a.postLogin === "object") ? a.postLogin : {};
+  const postLogin = {
+    firmware: clean(pl.firmware || ""), firmwareSource: clean(pl.firmwareSource || ""),
+    firmwareEvidence: clean(pl.firmwareEvidence || "", 500),
+    pagesFetched: Number.isInteger(pl.pagesFetched) ? pl.pagesFetched : 0,
+    checkedPaths: (Array.isArray(pl.checkedPaths) ? pl.checkedPaths : []).slice(0, 50).map((x) => clean(String(x).split("?")[0])),
+    pages: (Array.isArray(pl.pages) ? pl.pages : []).slice(0, 12).map((x) => ({
+      path: clean(String(x && x.path || "").split("?")[0]), status: Number.isInteger(x && x.status) ? x.status : null,
+      bytes: Number.isInteger(x && x.bytes) ? x.bytes : null, title: clean(x && x.title || ""),
+      tables: Number.isInteger(x && x.tables) ? x.tables : 0, rows: Number.isInteger(x && x.rows) ? x.rows : 0,
+      textPreview: clean(x && x.textPreview || "", 500) })),
+    pagesSkipped: (Array.isArray(pl.pagesSkipped) ? pl.pagesSkipped : []).slice(0, 100).map((x) => ({
+      path: clean(String(x && x.path || "").split("?")[0]), reason: clean(x && x.reason || "") }))
+  };
   const failedChecks = verdict === "login-ok" ? [] :
     [{ check: verdict, reason: detail || (steps.length ? steps[steps.length-1].message : "لا محاولة بعد") }];
   return {
@@ -734,7 +752,8 @@ function buildDiagnosticReport(attempt, meta) {
     app: { version: clean(m.appVersion || "unknown"), build: clean(m.build || "unknown") },
     device: { androidSdk: m.androidSdk || null, model: clean(m.deviceModel || "unknown") },
     attempt: { startedAt: a.startedAt || null, finishedAt: a.finishedAt || null,
-      verdict, detail, steps, failedChecks, fieldNames },
+      verdict, detail, steps, failedChecks, fieldNames, verdictMarkers },
+    postLogin,
     activityLog: (() => { const src=(m.activity&&Array.isArray(m.activity.entries))?m.activity:(a.activity||{entries:[],dropped:0});
       const all=Array.isArray(src.entries)?src.entries:[];
       const kept=all.slice(-MAX_ACTIVITY).map((e)=>({at:e.at||null,type:clean(e.type||"event"),label:clean(e.label||""),detail:clean(e.detail||"",1000),path:cleanActivityPath(e.path||""),method:clean(e.method||""),status:Number.isInteger(e.status)?e.status:null,durationMs:isNum(e.durationMs)?Math.round(e.durationMs):null,bytes:isNum(e.bytes)?Math.round(e.bytes):null}));
@@ -1515,6 +1534,10 @@ if (typeof document !== "undefined") {
         </div>
         <p class="conn-stage" id="connStage" role="status" aria-live="polite">المرحلة: جاهز</p>
         <p class="conn-result" id="connResult" role="status" aria-live="polite">لسه ما حصلش اتصال. وضع Demo شغال من غير اتصال بالراوتر، والربط الحقيقي اختياري بزر «محاولة ربط حقيقي».</p>
+        <section class="post-login" id="postLoginData" aria-label="بيانات الراوتر بعد الدخول">
+          <h3>بيانات الراوتر بعد الدخول</h3>
+          <p class="muted" id="postLoginBody">غير متاح — لسه ما حصلش دخول ناجح وجرد صفحات ما بعد الدخول.</p>
+        </section>
         <details class="conn-details"><summary>تفاصيل تقنية آمنة</summary><p id="connDetails">مفيش تشخيص لسه. التشخيص بيظهر أسماء الحقول والمسارات بس، من غير كلمة مرور أو توكن أو كوكيز.</p></details>
         <div class="conn-actions">
           <button type="button" class="btn ghost" id="connBackBtn">رجوع للرئيسية</button>
@@ -1765,11 +1788,23 @@ if (typeof document !== "undefined") {
       };
       window.__diagAttempt = { startedAt: window.__diagAttempt.startedAt,
         finishedAt: new Date().toISOString(), verdict: res && res.verdict, detail,
-        steps: mergeDiagnosticSteps(window.__diagAttempt.steps, steps) };
+        steps: mergeDiagnosticSteps(window.__diagAttempt.steps, steps),
+        verdictMarkers: (res && res.verdictMarkers) || [], postLogin: (res && res.postLogin) || {} };
       if (res && res.verdict === "login-ok") window.__realSession = true;
       const failPrompt = $("#diagFailPrompt");
       if (failPrompt) failPrompt.classList.toggle("hidden", !res || res.verdict === "login-ok");
       r.textContent = detail || steps[steps.length - 1] || "";
+      const plEl = $("#postLoginBody");
+      if (plEl) {
+        const pl = (res && res.postLogin) || {};
+        if (res && res.verdict === "login-ok") {
+          const pages = Array.isArray(pl.pages) ? pl.pages : [];
+          plEl.textContent = "إصدار الفيرموير: " + (pl.firmware || "غير متاح — ما ظهرش في الصفحات اللي اتفحصت") +
+            " | صفحات اتجابت: " + (pl.pagesFetched || 0) +
+            (pages.length ? " | " + pages.map((x) => x.path + " (HTTP " + x.status + (x.title ? "، " + x.title : "") + ")").join("؛ ") : "") +
+            " | الأجهزة المتصلة: غير متاح — لسه ما شفناش صفحة الأجهزة المتصلة على الفيرموير ده.";
+        } else plEl.textContent = "غير متاح — لسه ما حصلش دخول ناجح وجرد صفحات ما بعد الدخول.";
+      }
       const det = $("#connDetails"); if (det) det.textContent = steps.join(" ");
       const st = $("#connStage"); if (st) st.textContent = "المرحلة: خلصت المحاولة";
       recordActivity("attempt","محاولة ربط",(res&&res.verdict||"غير معروف")+" — "+detail); if(res&&Array.isArray(res.routerActivity)) res.routerActivity.forEach((e)=>recordActivity("router",e.method+" "+e.path,"تفاعل مع الراوتر",e)); logAction("محاولة ربط حقيقي: " + ((res && res.verdict) || "غير معروف"));
