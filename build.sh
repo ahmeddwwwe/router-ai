@@ -71,6 +71,13 @@ node tests/user-advanced-test.js >>"$TEST_LOG" 2>&1 || die "advanced user test f
 if [ -f tests/run-java-tests.sh ]; then
   bash tests/run-java-tests.sh >>"$TEST_LOG" 2>&1 || die "java mock-router test failed"
 fi
+# Deep end-to-end tests are opt-in (DEEP=1): ~40s, real local HTTP server.
+if [ "${DEEP:-0}" = "1" ]; then
+  [ -f tests/run-deep-tests.sh ] || die "DEEP=1 but tests/run-deep-tests.sh not found"
+  echo "Running deep tests (tests/run-deep-tests.sh)..."
+  bash tests/run-deep-tests.sh >>"$TEST_LOG" 2>&1 || die "deep tests failed"
+  echo "Deep tests: PASS"
+fi
 
 # --- Signing key (outside source tree; migrate legacy key, never replace) ---
 mkdir -p "$(dirname "$KEYSTORE")"
