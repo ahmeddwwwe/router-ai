@@ -51,7 +51,8 @@ public class MockRouterTest {
                 cookieSeen[0]=jar.header(uri); return resp(302,"","Location","/token.xml","Set-Cookie","TOK=bound; Path=/");
             }
             if(path.equals("/token.xml"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>","Content-Type","text/xml");
-            if(path.equals("/login/submit.ghtml")){posted[0]=body;referer[0]=String.valueOf(ref);return resp(302,"","Location","/start.ghtml");}
+            if(path.equals("/login/submit.ghtml")&&"POST".equals(method)){posted[0]=body;referer[0]=String.valueOf(ref);return resp(302,"","Location","/start.ghtml");}
+            if(path.equals("/login/submit.ghtml"))return resp(404,"no");
             if(path.equals("/start.ghtml"))return resp(200,"<html><body><a>Logout</a> DSL WAN</body></html>");
             return resp(404,"no");
         };
@@ -59,10 +60,12 @@ public class MockRouterTest {
         RouterCore.Result r=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","p@ss word",null,a);
         check("A verdict login-ok",r.verdict.equals("login-ok"));
         Map<String,List<String>> f=form(posted[0]);
-        check("A Frm_Username",f.getOrDefault("Frm_Username",List.of()).equals(List.of("admin")));
-        check("A hash pass+token lower",f.getOrDefault("Frm_Password",List.of()).equals(List.of(RouterCore.sha256Hex("p@ss word"+"tok12345"))));
-        check("A Fake empty",f.getOrDefault("FakePasPassword",List.of()).equals(List.of("")));
-        check("A no legacy Username/Password",!f.containsKey("Username")&&!f.containsKey("Password"));
+        // Proven on the device (2026-12-27): the router reads the POST names
+        // Username/Password, not the page's input names Frm_Username/Frm_Password.
+        check("A POST Username",f.getOrDefault("Username",List.of()).equals(List.of("admin")));
+        check("A POST hash pass+token lower",f.getOrDefault("Password",List.of()).equals(List.of(RouterCore.sha256Hex("p@ss word"+"tok12345"))));
+        check("A page input names not sent",!f.containsKey("Frm_Username")&&!f.containsKey("Frm_Password"));
+        check("A decoy FakePasPassword never sent",!f.containsKey("FakePasPassword"));
         check("A preserved action/frashnum/Frm_Logintoken/_sessionToken",f.containsKey("action")&&f.containsKey("frashnum")&&f.containsKey("Frm_Logintoken")&&f.containsKey("_sessionToken"));
         check("A checkbox/select/textarea/submit",f.containsKey("remember")&&!f.containsKey("off")&&f.getOrDefault("lang",List.of()).equals(List.of("ar"))&&f.getOrDefault("note",List.of()).equals(List.of("a&b"))&&f.containsKey("loginBtn"));
         check("A disabled omitted",!f.containsKey("disabledField"));
@@ -95,8 +98,57 @@ public class MockRouterTest {
         };
         RouterCore.resetGuardForTest();
         RouterCore.Result rc=RouterCore.connectTo(new URI("http://192.168.1.1/"),"admin","pw",null,c);
-        check("C token+pass upper",form(cPosted[0]).getOrDefault("Frm_Password",List.of()).equals(List.of(RouterCore.sha256Hex("ABC12345pw").toUpperCase(Locale.ROOT))));
+        check("C token+pass upper",form(cPosted[0]).getOrDefault("Password",List.of()).equals(List.of(RouterCore.sha256Hex("ABC12345pw").toUpperCase(Locale.ROOT))));
         check("C login ok",rc.verdict.equals("login-ok"));
+
+        // ---- Proven device contract, 2026-12-27 -------------------------------
+        final String loginPage="<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;"
+            +"Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script>"
+            +"<form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'>"
+            +"<input type='hidden' name='Frm_Password'></form>";
+        // P1: the login token request carries the cache-busting ?_=<ms>.
+        final String[] tokQuery={null};
+        RouterCore.Transport cp1=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+            if(pp.equals("/"))return resp(200,loginPage);
+            if(pp.equals("/t/logintoken_lua.lua")){tokQuery[0]=u.getRawQuery();return resp(302,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");}
+            if(pp.equals("/go"))return resp(302,"","Location","/start");
+            return resp(404,""); };
+        RouterCore.resetGuardForTest(); RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,cp1);
+        check("P1 token request carries _=timestamp",tokQuery[0]!=null&&tokQuery[0].matches("(^|.*&)_=\\d{10,}"));
+
+        // P2: the POST's own 3xx is the login answer (it carries Set-Cookie);
+        // the page it points to is opened once by GET, never re-POSTed.
+        final boolean[] followed={false}; final String[] p2body={null}; final String[] p2afterMethod={null};
+        RouterCore.Transport cp2=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+            if(pp.equals("/"))return resp(200,loginPage);
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+            if(pp.equals("/go")&&"POST".equals(m)){p2body[0]=new String(bb,StandardCharsets.UTF_8);
+                return resp(302,"","Location","/after","Set-Cookie","SID="+"cd".repeat(32)+"; Path=/");}
+            if(pp.equals("/after")){followed[0]=true;p2afterMethod[0]=m;return resp(200,"<html><body>IF_LogOff menu</body></html>");}
+            return resp(404,""); };
+        RouterCore.resetGuardForTest(); RouterCore.Result p2r=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,cp2);
+        check("P2 POST 3xx SID decides login-ok",p2r.verdict.equals("login-ok"));
+        check("P2 post-login page opened by GET",followed[0]&&"GET".equals(p2afterMethod[0]));
+        check("P2 POST body uses Username/Password",p2body[0]!=null&&p2body[0].contains("Username=a")&&p2body[0].contains("Password=")&&!p2body[0].contains("Frm_"));
+
+        // P3: SID cookie means login-ok, even with an empty 302 body.
+        final RouterCore.CookieJar[] p3jar={null};
+        RouterCore.Transport cp3=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath(); p3jar[0]=jar;
+            if(pp.equals("/"))return resp(200,loginPage);
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+            if(pp.equals("/go")&&"POST".equals(m))return resp(302,"","Set-Cookie","SID="+"ab".repeat(32)+"; Path=/");
+            return resp(404,""); };
+        RouterCore.resetGuardForTest(); RouterCore.Result p3r=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,cp3);
+        check("P3 SID cookie is login-ok",p3r.verdict.equals("login-ok")&&p3jar[0].names().contains("SID"));
+
+        // P4: 302 without SID (wrong password) is never login-ok, whatever the body.
+        RouterCore.Transport cp4=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+            if(pp.equals("/"))return resp(200,loginPage);
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+            if(pp.equals("/go")&&"POST".equals(m))return resp(302,"<html><body>Logout DSL WAN</body></html>","Location","/");
+            return resp(404,""); };
+        RouterCore.resetGuardForTest(); RouterCore.Result p4r=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","wrong",null,cp4);
+        check("P4 302 without SID is not login-ok",!p4r.verdict.equals("login-ok"));
 
         check("origin prefix trap",!RouterCore.sameOrigin(URI.create("http://192.168.1.1/"),URI.create("http://192.168.1.10/")));
         check("xml token structural",RouterCore.parseXmlToken("<ajax_response_xml_root>abc12345</ajax_response_xml_root>").equals("abc12345"));
@@ -135,8 +187,8 @@ public class MockRouterTest {
         RouterCore.Transport n3=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
           if(pp.equals("/"))return resp(200,"<script>var u='/t/logintoken_lua.lua';function go(){var Password=FakePasPassword.value;Frm_Password.value=sha256(Password+g_loginToken).toLowerCase();FakePasPassword.value='';}</script><form method='post' action='/go'><input name='Frm_Username'><input type='password' name='FakePasPassword'><input type='hidden' name='Frm_Password'></form>");
           if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
-          if(pp.equals("/go")){posts[0]++;return resp(307,"","Location","/go2");}
-          if(pp.equals("/go2")){posts[0]++;return resp(200,"Logout WAN");}
+          if(pp.equals("/go")&&"POST".equals(m)){posts[0]++;return resp(307,"","Location","/go2");}
+          if(pp.equals("/go2")){if("POST".equals(m))posts[0]++;return resp(200,"Logout WAN");}
           return resp(404,""); };
         RouterCore.resetGuardForTest(); RouterCore.Result r307=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,n3);
         check("N 307 no POST resend",posts[0]==1&&!r307.verdict.equals("login-ok"));
@@ -173,7 +225,8 @@ public class MockRouterTest {
         uf.fields.add(new RouterCore.Field("Frm_Password","","hidden",false,false));
         ev.fakeValue=""; ev.assignments.clear();
         List<RouterCore.Field> ub=sess.buildFields(uf,ev,"hash");
-        check("N hidden user field not overwritten",ub!=null&&ub.stream().anyMatch(ff->ff.name.equals("userId")&&ff.value.equals("keepme"))&&ub.stream().anyMatch(ff->ff.name.equals("Frm_Username")&&ff.value.equals("a")));
+        check("N hidden user field not overwritten",ub!=null&&ub.stream().anyMatch(ff->ff.name.equals("userId")&&ff.value.equals("keepme"))&&ub.stream().anyMatch(ff->ff.name.equals("Username")&&ff.value.equals("a")));
+        check("N proven POST names only",ub!=null&&ub.stream().noneMatch(ff->ff.name.equals("Frm_Username")||ff.name.equals("Frm_Password")||ff.name.equals("FakePasPassword")));
         RouterCore.CookieJar jar2=new RouterCore.CookieJar();
         jar2.store(List.of("OLD=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/","NEW=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT; Path=/"),new URI("http://192.168.1.1/"));
         String ch=jar2.header(new URI("http://192.168.1.1/"));

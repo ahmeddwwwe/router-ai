@@ -325,6 +325,7 @@ public final class RouterCore {
         final CookieJar jar=new CookieJar(); final long deadline=System.nanoTime()+TOTAL_DEADLINE_MS*1000000L;
         final Transport transport; boolean postSubmitted=false; String inlineScripts="";
         boolean pageFetched=false; boolean scriptsReserveStopped=false; String postRedirectLocation="";
+        Resp followedPostPage=null;
         /** Byte cap for raw() reads; discovery lowers it to 256KB. */
         int readCap=1048576;
         /** Query-bearing candidates seen but never fetched (evidence only). */
@@ -391,6 +392,9 @@ public final class RouterCore {
                 if(!(r.code==301||r.code==302||r.code==303||r.code==307||r.code==308)) return r;
                 if(r.location==null||r.location.trim().isEmpty()) return r;
                 if(hop==0&&"POST".equals(method)&&r.code==302) postRedirectLocation=r.location.trim();
+                // A POST's 3xx is the router's answer (it carries Set-Cookie and
+                // the page body). Following it loses both, so stop here.
+                if("POST".equals(method)) return r;
                 URI next=resolveAgainst(uri,r.location.trim());
                 if(!allowedTransition(uri,next)){steps.add("تشخيص آمن: تحويل HTTP "+r.code+" من "+safeTarget(uri)+" إلى "+safeTarget(next)+" (من غير query أو أسرار)، فوقفنا عند النقطة دي وما كملناش التحويل، وما اتبعتش أي بيانات دخول."); throw new SecurityException("redirect leaves router origin");}
                 if(isHttpsUpgrade(uri,next)){steps.add("الراوتر حوّلنا من HTTP إلى HTTPS على نفس العنوان "+next.getHost()+"، فهنكمل بأمان مع تثبيت شهادته."); base=new URI("https",null,next.getHost(),port(next),base.getPath()==null||base.getPath().isEmpty()?"/":base.getPath(),null,null);}
@@ -435,7 +439,14 @@ public final class RouterCore {
                     URI tokUri=resolveAgainst(page.uri,ev.tokenEndpoint);
                     if(!sameOrigin(base,tokUri)) return done("rejected","مسار التوكن في صفحة الدخول بيودي لعنوان مختلف عن الراوتر ("+safeTarget(tokUri)+")، فوقفنا قبل طلب التوكن. الخطوة الجاية: اتأكد إنك على واي فاي البيت وإن العنوان ده راوترك فعلًا. وما اتبعتش أي بيانات.");
                     stage("extract-token","بنطلب توكن الدخول من الراوتر نفسه …");
-                    Resp tok=request("GET",tokUri,null,page.uri,true);
+                    // Without ?_=<timestamp> the router issues a token that it
+                    // then refuses, so the timestamp is always appended.
+                    String tokQ=(tokUri.getRawQuery()==null||tokUri.getRawQuery().isEmpty())
+                        ? "_="+System.currentTimeMillis()
+                        : tokUri.getRawQuery()+"&_="+System.currentTimeMillis();
+                    URI tokUri2=new URI(tokUri.getScheme(),tokUri.getUserInfo(),tokUri.getHost(),tokUri.getPort(),
+                        tokUri.getPath(),tokQ,null);
+                    Resp tok=request("GET",tokUri2,null,page.uri,true);
                     String token=parseXmlToken(tok.body);
                     steps.add("رد التوكن: HTTP "+tok.code+"، قيمة التوكن "+(token.isEmpty()?"غير مثبتة":"مثبتة من نص الرد")+".");
                     if(token.isEmpty()) return done("unknown-form","رد التوكن ما طلعش منه نص توكن واضح وآمن، فاعتبرناه غير مثبت وما بعتنا أي بيانات.");
@@ -456,8 +467,21 @@ public final class RouterCore {
                 Resp after=request(form.method,action,"GET".equals(form.method)?null:body,page.uri,false);
                 stage("verify-session","الراوتر رد بعد الدخول (HTTP "+after.code+")، وبنتحقق من الجلسة …");
                 steps.add(diagnostics(after,null));
+                // The POST's own 3xx is kept as the login answer (it carries
+                // Set-Cookie), and the page it points to is opened once by GET
+                // so the post-login menu is still there to explore.
+                if(after.code>=300&&after.code<400&&after.location!=null&&!after.location.trim().isEmpty()){
+                    try{
+                        URI next=resolveAgainst(action,after.location.trim());
+                        if(sameOrigin(base,next)){
+                            Resp followed=request("GET",next,null,action,false);
+                            followedPostPage=followed;
+                            steps.add("صفحة ما بعد الدخول: GET "+safePath(next)+"، HTTP "+followed.code+"، "+(followed.body==null?0:followed.body.getBytes(StandardCharsets.UTF_8).length)+" بايت.");
+                        } else steps.add("التحويل بعد الدخول بيودي لعنوان مختلف عن الراوتر، فما تابعناهش.");
+                    }catch(Exception ex){steps.add("ما قدرناش نفتح صفحة ما بعد الدخول ("+ex.getClass().getSimpleName()+")، فما فيش استكشاف.");}
+                }
                 Result v=verdict(after);
-                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(after,45000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
+                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(followedPostPage!=null?followedPostPage:after,45000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
                 else steps.add(afterAttemptDiagnostic(after,passwordValue,pass,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
@@ -496,6 +520,17 @@ public final class RouterCore {
             return b.append(']').toString();
         }
         Result verdict(Resp after){
+            // This firmware issues SID only when the credentials are accepted:
+            // a wrong password answers 302 with a page and no SID. The cookie
+            // is therefore the session, and it is checked before any body text.
+            boolean sid=false;
+            for(String ck:jar.names()) if(ck.equalsIgnoreCase("SID")) sid=true;
+            if(sid){
+                Result okR=done("login-ok","الدخول نجح: الراوتر أصدر كوكي الجلسة SID. دي قراءة حالة بس وما غيّرنا أي إعداد.");
+                okR.verdictMarkersJson="[]";
+                steps.add("علامات الحكم: كوكي SID موجود.");
+                return okR;
+            }
             Form f=chooseForm(after.body);
             boolean loginAgain=f!=null && f.isLoginForm();
             List<String[]> markers=verdictMarkers(after.body);
@@ -508,6 +543,15 @@ public final class RouterCore {
             Result r;
             if(after.code==401||after.code==403) r=done("login-failed","الراوتر رفض الدخول (HTTP "+after.code+"). استنى قبل محاولة جديدة وراجع بيانات الملصق.");
             else if(after.code<200||after.code>=400) r=done("unknown-session","رد الراوتر HTTP "+after.code+" لا يثبت نجاح الدخول، فمش هنقول نجح.");
+            // Proven on this firmware: a rejected password answers the POST with
+            // a 302 and no SID. So a 302 without SID is never read as success,
+            // whatever markers the body happens to carry.
+            else if(after.code==302){
+                String e302=explicitLoginError(after.body);
+                if(e302.isEmpty()&&followedPostPage!=null) e302=explicitLoginError(followedPostPage.body);
+                if(!e302.isEmpty()) r=done("login-failed","الراوتر رد بتحويل (302) وظهرت علامة خطأ صريحة ("+e302+")، وما أصدرش كوكي جلسة. الدخول ما نجحش: استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق.");
+                else r=done("unknown-session","الراوتر رد بتحويل (302) وما أصدرش كوكي الجلسة SID، وده اللي بيحصل لما كلمة المرور تترفض. فمش هنقول إن الدخول نجح. راجع اسم المستخدم وكلمة المرور من الملصق، واستنى فترة الحماية قبل محاولة جديدة.");
+            }
             else if(!err.isEmpty()) r=done("login-failed","ظهرت علامة خطأ صريحة من الراوتر ("+err+")، فالدخول ما نجحش. استنى قبل محاولة جديدة وراجع بيانات إعدادات الراوتر من الملصق — مش باسورد الواي فاي.");
             else if(loginAgain) r=done("unknown-session","لسه نموذج الدخول ظاهر من غير علامة خطأ صريحة، فالنتيجة غير مؤكدة: بعض فيرموير ZTE بيرجع إطار الدخول على / حتى بعد نجاح الجلسة. ما تكررش بسرعة؛ جرّب المتصفح أو ابعت التشخيص الآمن.");
             else if(marker && !iframeLogin) r=done("login-ok","الدخول نجح: اختفى نموذج الدخول وظهرت علامة جلسة داخلية. دي قراءة حالة بس وما غيّرنا أي إعداد.");
@@ -797,7 +841,7 @@ public final class RouterCore {
                 long t0=System.nanoTime();
                 pr=raw("GET",page,null,root.uri,false);
                 recordRouterActivity("GET",page,pr.code,(System.nanoTime()-t0)/1000000L,pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length);
-                if(pr.code==200){
+                if(pr.code==200||(pr.code==302&&pr.body!=null&&!pr.body.isEmpty())){
                     String op=navPid(page);
                     if(!op.isEmpty()&&!observedPids.contains(op)&&observedPids.size()<4)observedPids.add(op);
                 }
@@ -1399,14 +1443,27 @@ public final class RouterCore {
                     continue;
                 }
                 String v=f.value;
-                if(f.name.equals("Frm_Username")&&!f.type.equals("hidden")){v=user;userDone=true;}
-                // Hidden fields whose name merely contains "user" keep their
-                // page value; username is never sprayed into unknown fields.
+                // The page's inputs are Frm_Username/Frm_Password, but the POST
+                // the page's own script builds carries Username/Password. The
+                // router reads the POST names, so that is what is sent.
+                if(f.name.equals("Frm_Username")&&!f.type.equals("hidden")){
+                    userDone=true;
+                    if(!hasField(out,"Username")) out.add(new Field("Username",user,"text",false,false));
+                    continue;
+                }
+                // FakePasPassword is a browser-only decoy field, never a POST
+                // field: the router reads Username/Password. What the script
+                // does with the decoy still has to be proven before we submit.
                 else if(f.name.equals("FakePasPassword")){
                     if(ev.fakeValue==null) return null;
-                    if(ev.fakeValue.equals("__PASSWORD__")) return null; v=ev.fakeValue.equals("__HASH__")?passwordValue:ev.fakeValue;
+                    if(ev.fakeValue.equals("__PASSWORD__")) return null;
+                    continue;
                 }
-                else if(f.name.equals("Frm_Password")||f.type.equals("password")||f.name.equalsIgnoreCase("Password")){v=passwordValue;passDone=true;}
+                else if(f.name.equals("Frm_Password")||f.type.equals("password")||f.name.equalsIgnoreCase("Password")){
+                    passDone=true;
+                    if(!hasField(out,"Password")) out.add(new Field("Password",passwordValue,"hidden",false,false));
+                    continue;
+                }
                 else if(ev.assignments.containsKey(f.name) && f.value.isEmpty() && !f.type.equals("hidden")) v=ev.assignments.get(f.name); // script never overrides a real hidden value
                 out.add(f.copy(v));
             }
