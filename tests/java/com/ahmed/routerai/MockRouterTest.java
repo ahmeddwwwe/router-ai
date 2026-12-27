@@ -150,6 +150,34 @@ public class MockRouterTest {
         RouterCore.resetGuardForTest(); RouterCore.Result p4r=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","wrong",null,cp4);
         check("P4 302 without SID is not login-ok",!p4r.verdict.equals("login-ok"));
 
+        // ---- Full coverage: the router's own menu is the sitemap -----------
+        final String homeMenu="<html><body>menu"
+            + "<a href='/getpage.lua?pid=1002&nextpage=ManagDiag_arpTable_t.lp'>arp</a>"
+            + "<a href='/getpage.lua?pid=1002&nextpage=Localnet_RouteIpv4_t.lp'>route</a>"
+            + "<a href='/getpage.lua?pid=1002&nextpage=Internet_QoS_Basic_t.lp'>qos</a>"
+            + "</body></html>";
+        RouterCore.Transport cv=(m,u,bb,ref,x,jar,sess2)->{ String pp=u.getPath();
+            String q=u.getRawQuery()==null?"":u.getRawQuery();
+            if(pp.equals("/home.html"))return resp(200,homeMenu);
+            if(pp.equals("/"))return resp(200,loginPage+homeMenu);
+            if(pp.equals("/t/logintoken_lua.lua"))return resp(200,"<ajax_response_xml_root>tok12345</ajax_response_xml_root>");
+            if(pp.equals("/go")&&"POST".equals(m))return resp(302,"","Location","/home.html","Set-Cookie","SID="+"ef".repeat(32)+"; Path=/");
+            if(pp.equals("/getpage.lua")){
+                if(q.contains("ManagDiag_arpTable_t.lp"))return resp(302,"<html><script>var d='/common_page/ManagDiag_arpTable_lua.lua';</script></html>");
+                if(q.contains("Localnet_RouteIpv4_t.lp"))return resp(302,"<html><script>var d='/common_page/Localnet_RouteTableIpv4_lua.lua';</script></html>");
+                if(q.contains("Internet_QoS_Basic_t.lp"))return resp(302,"","Location","/");   // 302, no body
+            }
+            if(pp.equals("/common_page/ManagDiag_arpTable_lua.lua"))return resp(302,"<r><OBJ_GETARPINST_ID><Instance><ParaName>DestIP</ParaName><ParaValue>192.168.1.3</ParaValue></Instance><Instance><ParaName>DestIP</ParaName><ParaValue>192.168.1.2</ParaValue></Instance></OBJ_GETARPINST_ID></r>");
+            if(pp.equals("/common_page/Localnet_RouteTableIpv4_lua.lua"))return resp(302,"<r><OBJ_ROUTETABLE_ID><Instance><ParaName>DestIP</ParaName><ParaValue>0.0.0.0</ParaValue><ParaName>GWIP</ParaName><ParaValue>41.47.224.1</ParaValue></Instance></OBJ_ROUTETABLE_ID></r>");
+            return resp(404,"no");
+        };
+        RouterCore.resetGuardForTest(); RouterCore.Result cvr=RouterCore.connectTo(new URI("http://192.168.1.1/"),"a","secret",null,cv);
+        String cj=cvr.postLoginJson==null?"":cvr.postLoginJson;
+        check("coverage counts the router's own menu",cj.contains("\"menuTotal\":3"));
+        check("coverage says which menu pages were read",cj.contains("\"menuRead\":2"));
+        check("unread menu page carries its reason",cj.contains("Internet_QoS_Basic_t.lp")&&cj.contains("من غير جسم"));
+
+
         check("origin prefix trap",!RouterCore.sameOrigin(URI.create("http://192.168.1.1/"),URI.create("http://192.168.1.10/")));
         check("xml token structural",RouterCore.parseXmlToken("<ajax_response_xml_root>abc12345</ajax_response_xml_root>").equals("abc12345"));
         // Token = whole response text, as g_loginToken's $(xml).text() does

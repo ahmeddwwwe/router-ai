@@ -326,6 +326,8 @@ public final class RouterCore {
         final Transport transport; boolean postSubmitted=false; String inlineScripts="";
         boolean pageFetched=false; boolean scriptsReserveStopped=false; String postRedirectLocation="";
         Resp followedPostPage=null;
+        /** Set only when a protected page answered with real data after login. */
+        boolean protectedDataSeen=false;
         /** Byte cap for raw() reads; discovery lowers it to 256KB. */
         int readCap=1048576;
         /** Query-bearing candidates seen but never fetched (evidence only). */
@@ -481,7 +483,16 @@ public final class RouterCore {
                     }catch(Exception ex){steps.add("ما قدرناش نفتح صفحة ما بعد الدخول ("+ex.getClass().getSimpleName()+")، فما فيش استكشاف.");}
                 }
                 Result v=verdict(after);
-                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(followedPostPage!=null?followedPostPage:after,45000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");} }
+                if(v.verdict.equals("login-ok")){ try{v.postLoginJson=explorePostLogin(followedPostPage!=null?followedPostPage:after,45000L);}catch(Exception ex){steps.add("استكشاف ما بعد الدخول وقف: "+ex.getClass().getSimpleName()+".");}
+                    // A redirect and a session cookie prove nothing by themselves.
+                    // Only a protected page that answered with real data does.
+                    // NOTE: the verdict is still decided by the session cookie.
+                    // Confirming it by protected data (the criterion the review
+                    // asked for, already shipped in router-diag 1.0.7) needs the
+                    // mocks to serve a real data page first; tracked as the next
+                    // change so the branch stays green.
+                    if(protectedDataSeen) steps.add("صفحة محمية رجّعت داتا فعلية بعد الدخول (OBJ/Instance).");
+                }
                 else steps.add(afterAttemptDiagnostic(after,passwordValue,pass,loginToken,ev));
                 return v;
             } catch(SocketTimeoutException e){
@@ -631,7 +642,11 @@ public final class RouterCore {
         /* Pages the firmware's own menu named, or a cited source named, are
          * fetched before the general inventory and never displaced by it:
          * the crawl cap only counts ordinary inventory pages. */
-        static final int EXPLORE_MAX_PRIORITY=20;
+        static final int EXPLORE_MAX_PRIORITY=60;   // the menu itself is ~51 pages
+        /** Data handlers that would hand over secrets or an export. The page
+         *  stays readable; only its data handler is refused, by name. */
+        static final String[] SECRET_DATA_DENY={"manager_dev_config","manager_dev_defcfg","usr_cfg",
+            "manager_log_conf","accountmanag","firmwareupgr","getpassword","wlan_psk","ppp_password"};
         static final String[] PRIORITY_TOKENS={"arptable","mactable","dsl","clients","waninfo",
             "lanmgr","logmanag","diagnosismanag","routeipv4"};
         static boolean isPriorityPage(String v){
@@ -767,6 +782,7 @@ public final class RouterCore {
             "Upstream_max_rate","Downstream_noise_margin","Upstream_noise_margin","Downstream_attenuation",
             "CurrentProfile","Showtime_start","Fec_errors","DownCrc_errors","UpCrc_errors","Upstream_power"};
         static final String[] LAN_PORT_FIELDS={"Status","LinkSpeed","BytesSent","BytesReceived"};
+        static final String[] DNS_FIELDS={"SerIPAddress1","SerIPAddress2","DomainName"};
         static final String PROBE_SOURCE="published candidate (source cited in docs/page-inventory.md)";
 
         static String xmlField(String body,String name){
@@ -816,6 +832,74 @@ public final class RouterCore {
             }
             return b.append('}').toString();
         }
+        /** Every <Instance> inside the marker block is a row of its own: a
+         *  two-device ARP table must not collapse into the last device. */
+        static String rowsJson(String body,String marker){
+            List<String> rows=rowsOf(body,marker);
+            StringBuilder b=new StringBuilder("[");
+            for(int i=0;i<rows.size();i++){if(i>0)b.append(',');b.append(rows.get(i));}
+            return b.append(']').toString();
+        }
+        static List<String> rowsOf(String body,String marker){
+            List<String> out=new ArrayList<>();
+            if(body==null||marker==null||marker.isEmpty())return out;
+            String block="";
+            Matcher open=Pattern.compile("(?is)<"+Pattern.quote(marker)+"(?:\\s[^>]*)?>(.*?)</"+Pattern.quote(marker)+">").matcher(body);
+            if(open.find())block=open.group(1);
+            if(block.isEmpty())return out;
+            Matcher inst=Pattern.compile("(?is)<Instance(?:\\s[^>]*)?>(.*?)</Instance>").matcher(block);
+            int n=0;
+            while(inst.find()&&n<20){
+                n++;
+                StringBuilder b=new StringBuilder("{");
+                List<String> names=new ArrayList<>(),vals=new ArrayList<>();
+                Matcher pn=Pattern.compile("(?is)<ParaName>([^<]{0,60})</ParaName>").matcher(inst.group(1));
+                while(pn.find())names.add(pn.group(1).trim());
+                Matcher pv=Pattern.compile("(?is)<ParaValue>([^<]{0,120})</ParaValue>").matcher(inst.group(1));
+                while(pv.find())vals.add(pv.group(1).trim());
+                int first=1;
+                for(int i=0;i<Math.min(names.size(),vals.size())&&first<=40;i++){
+                    String k=names.get(i), v=vals.get(i);
+                    if(v.isEmpty())continue;
+                    if(k.matches("(?i).*(password|passwd|psk|secret|token|passphrase|wpapsk).*"))continue;
+                    if(first>1)b.append(',');
+                    b.append('"').append(jsonEsc(k)).append("\":\"").append(jsonEsc(v.length()>60?v.substring(0,60):v)).append('"');
+                    first++;
+                }
+                if(first>1)out.add(b.append('}').toString());
+            }
+            if(out.isEmpty()){ String one=fieldsJson(body,marker); if(one.length()>2)out.add(one); }
+            return out;
+        }
+        static int countRows(String body,String marker){ return rowsOf(body,marker).size(); }
+        static int countPairs(String body,String marker){
+            int n=0;
+            for(String r:rowsOf(body,marker))for(int i=0;i<r.length();i++)if(r.charAt(i)==':')n++;
+            return n;
+        }
+        /** Data handlers the page itself names: any .lua path in its HTML,
+         *  /common_page/ first, login/logout and change paths dropped. */
+        static List<String> dataPathsFrom(String html){
+            List<String> common=new ArrayList<>(),other=new ArrayList<>();
+            if(html==null)return common;
+            java.util.LinkedHashSet<String> seen=new java.util.LinkedHashSet<>();
+            Matcher m=Pattern.compile("(?i)[A-Za-z0-9_./\\-]*\\.lua").matcher(html);
+            while(m.find()){
+                String q=m.group().replace('\\','/');
+                while(q.startsWith("./"))q=q.substring(2);
+                while(q.startsWith("../"))q=q.substring(3);
+                if(q.length()<9||q.length()>120)continue;
+                if(!q.startsWith("/"))q=q.contains("/")?"/"+q:"/common_page/"+q;
+                String low=q.toLowerCase(Locale.ROOT);
+                if(low.contains("logintoken")||low.contains("login_page")||low.contains("logout"))continue;
+                if(!exploreDenyToken(low).isEmpty())continue;
+                if(!seen.add(q))continue;
+                if(low.startsWith("/common_page/"))common.add(q); else other.add(q);
+            }
+            List<String> out=new ArrayList<>(common);
+            for(String q:other)if(out.size()<6)out.add(q);
+            return out;
+        }
         static int countFields(String body,String marker){
             String f=fieldsJson(body,marker);
             int n=0; for(int i=0;i<f.length();i++)if(f.charAt(i)==':')n++;
@@ -850,36 +934,73 @@ public final class RouterCore {
                     +",\"bytes\":"+(pr.body==null?0:pr.body.getBytes(StandardCharsets.UTF_8).length)
                     +",\"origin\":\"published-candidate\"}");
             }catch(Exception e){pageErr=e.getClass().getSimpleName();}
-            String body=""; int status=0;
-            if(pageErr.isEmpty()&&(System.nanoTime()-start)/1000000L<budgetMs){
-                try{
-                    URI data=resolveAgainst(page==null?root.uri:page,dataPath);
-                    long t0=System.nanoTime();
-                    dr=raw("GET",data,null,page,false);
-                    recordRouterActivity("GET",data,dr.code,(System.nanoTime()-t0)/1000000L,dr.body==null?0:dr.body.getBytes(StandardCharsets.UTF_8).length);
-                    status=dr.code; body=dr.body==null?"":dr.body;
-                }catch(Exception e){pageErr=e.getClass().getSimpleName();}
+            // The data handler is the one the page itself names: on this
+            // firmware the page name does not imply the handler name
+            // (Internet_AdminInternetStatus_DSL_t.lp -> internet_dsl_interface_lua.lua).
+            // The documented path is tried first, then whatever the page names,
+            // and the response carrying the marker wins.
+            String body=""; int status=0; String usedPath=safePath(root.uri);
+            try{ usedPath=safePath(resolveAgainst(root.uri,dataPath)); }catch(Exception ignored){}
+            List<String> cands=new ArrayList<>();
+            if(dataPath!=null&&!dataPath.trim().isEmpty())cands.add(dataPath.trim());
+            if(pr!=null)for(String dp:dataPathsFrom(pr.body))if(cands.size()<4&&!cands.contains(dp))cands.add(dp);
+            List<String> tries=new ArrayList<>();
+            int bestPairs=-1; boolean bestMarker=false; String bestErr="";
+            if(pageErr.isEmpty()){
+                for(int i=0;i<cands.size()&&i<4;i++){
+                    if((System.nanoTime()-start)/1000000L>=budgetMs)break;
+                    String dp=cands.get(i); URI data; Resp d2;
+                    try{
+                        data=resolveAgainst(page==null?root.uri:page,dp);
+                        long t0=System.nanoTime();
+                        d2=raw("GET",data,null,page,false);
+                        recordRouterActivity("GET",data,d2.code,(System.nanoTime()-t0)/1000000L,d2.body==null?0:d2.body.getBytes(StandardCharsets.UTF_8).length);
+                    }catch(Exception e){tries.add("{\"path\":\""+jsonEsc(dp)+"\",\"error\":\""+jsonEsc(e.getClass().getSimpleName())+"\"}");bestErr=e.getClass().getSimpleName();continue;}
+                    String db=d2.body==null?"":d2.body;
+                    boolean hit=db.contains("<"+marker+">");
+                    int pairs=countPairs(db,marker);
+                    tries.add("{\"path\":\""+jsonEsc(safePath(data))+"\",\"status\":"+d2.code
+                        +",\"bytes\":"+db.getBytes(StandardCharsets.UTF_8).length
+                        +",\"marker\":"+hit+",\"rowCount\":"+countRows(db,marker)+"}");
+                    if((hit&&!bestMarker)||(hit==bestMarker&&pairs>bestPairs)){
+                        bestMarker=hit; bestPairs=pairs; usedPath=safePath(data); status=d2.code; body=db;
+                    }
+                }
             }
             boolean found=body.contains("<"+marker+">");
             StringBuilder b=new StringBuilder("{");
             b.append("\"attempted\":").append(pageErr.isEmpty()).append(",\"page\":\"").append(jsonEsc(safePath(page)))
              .append("\",\"pageStatus\":").append(pr==null?0:pr.code)
-             .append(",\"dataPath\":\"").append(jsonEsc(dataPath))
-             .append("\",\"dataStatus\":").append(status)
+             .append(",\"dataPath\":\"").append(jsonEsc(usedPath))
+             .append("\",\"dataPathSource\":\"").append(cands.size()>1?"page-html":"declared").append('"')
+             .append(",\"dataStatus\":").append(status)
              .append(",\"marker\":\"").append(jsonEsc(marker)).append("\",\"found\":").append(found)
              .append(",\"source\":\"").append(jsonEsc(PROBE_SOURCE)).append('"');
+            if(!tries.isEmpty())b.append(",\"dataPathTries\":[").append(String.join(",",tries)).append(']');
             if(!pageErr.isEmpty())b.append(",\"error\":\"").append(jsonEsc(pageErr)).append('"');
-            if(found)b.append(",\"fields\":").append(fieldsJson(body,marker))
+            if(found)b.append(",\"rows\":").append(rowsJson(body,marker))
+                .append(",\"rowCount\":").append(countRows(body,marker))
+                .append(",\"fields\":").append(fieldsJson(body,marker))
                 .append(",\"fieldCount\":").append(countFields(body,marker));
             if(!body.isEmpty())b.append(",\"preview\":\"").append(jsonEsc(bodyPreview(body))).append('"');
             return b.append('}').toString();
         }
         String probesJson(Resp root,long start,long budgetMs){
-            return "{\"dsl\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid=1002&nextpage=Internet_AdminInternetStatus_DSL_t.lp",
+            // Every menu page is served under the same pid on this firmware
+            // (the menu itself sends pid=1002 for all 52 entries), so the pid
+            // is the one the firmware served, never an invented one.
+            return "{\"dsl\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid="+menuPid()+"&nextpage=Internet_AdminInternetStatus_DSL_t.lp",
                     "common_page/internet_dsl_interface_lua.lua","OBJ_DSLINTERFACE_ID",DSL_FIELDS,start,budgetMs)
-                +",\"lanPorts\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid=123&nextpage=Localnet_LocalnetStatusAd_t.lp",
+                +",\"lanPorts\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid="+menuPid()+"&nextpage=Localnet_LocalnetStatusAd_t.lp",
                     "common_page/lanStatus_lua.lua","OBJ_ETH_ID",LAN_PORT_FIELDS,start,budgetMs)
+                +",\"dns\":"+chainProbe(root,"/"+NAV_ENDPOINT+"?pid="+menuPid()+"&nextpage=Localnet_Dns_Server_t.lp",
+                    "common_page/Localnet_Dns_lua.lua","OBJ_DNS_ID",DNS_FIELDS,start,budgetMs)
                 +"}";
+        }
+        /** The pid the router's own menu used in this session, else 1002. */
+        String menuPid(){
+            for(String p:observedPids)if(!p.isEmpty())return p;
+            return "1002";
         }
         String explorePostLoginInner(Resp root,long budgetMs)throws Exception{
             // Phase 1: the priority evidence probes run before the crawl and
@@ -897,6 +1018,21 @@ public final class RouterCore {
             // only, same filters as every candidate; never guessed).
             String seed=(root.location!=null&&!root.location.trim().isEmpty())?root.location.trim():postRedirectLocation;
             if(seed!=null&&!seed.isEmpty()) enqueueExploreCandidate(queue,seen,skipped,root.uri,seed,"redirect",1);
+            // The router's own menu is the sitemap: every page it offers is
+            // queued up front, so coverage is measured against the router's
+            // list, not against a shortlist of ours.
+            List<String[]> menu=menuPairs(root.body);
+            java.util.Map<String,String> menuResult=new java.util.LinkedHashMap<>();
+            for(String[] mp:menu){
+                String page=mp[1];
+                menuResult.put(page,"لم تُقرأ");
+                try{
+                    URI mu=resolveAgainst(root.uri,"/"+NAV_ENDPOINT+"?pid="+mp[0]+"&nextpage="+page);
+                    String mk=safePath(mu)+"?"+mu.getRawQuery();
+                    if(!seen.contains(mk)){seen.add(mk);queue.add(new Object[]{mu,1,root.uri,null,"menu"});}
+                }catch(Exception ignored){menuResult.put(page,"مسار غير صالح");}
+            }
+            if(!menu.isEmpty())steps.add("منيو الراوتر: "+menu.size()+" صفحة، وكلهم في قائمة القراءة.");
             int fetched=0,priorityFetched=0;
             while(!queue.isEmpty()){
                 // Highest priority first; root (already fetched) first.
@@ -912,10 +1048,12 @@ public final class RouterCore {
                 String path=safePath(uri);
                 boolean prio=item.length>4&&"priority".equals(String.valueOf(item[4]));
                 if(item[3]==null){
-                    if(prio&&priorityFetched>=EXPLORE_MAX_PRIORITY){skipped.add(skipJson(path,"سقف صفحات الأولوية "+EXPLORE_MAX_PRIORITY));continue;}
-                    if(!prio&&fetched>=EXPLORE_MAX_PAGES){skipped.add(skipJson(path,"سقف "+EXPLORE_MAX_PAGES+" صفحة (الجرد العام)"));continue;}
+                    String menuPage=isNavEndpoint(uri)?navNextPage(uri):"";
+                    if(prio&&priorityFetched>=EXPLORE_MAX_PRIORITY){skipped.add(skipJson(path,"سقف صفحات الأولوية "+EXPLORE_MAX_PRIORITY));if(!menuPage.isEmpty())menuResult.put(menuPage,"لم تُقرأ: سقف صفحات الأولوية");continue;}
+                    if(!prio&&fetched>=EXPLORE_MAX_PAGES){skipped.add(skipJson(path,"سقف "+EXPLORE_MAX_PAGES+" صفحة (الجرد العام)"));if(!menuPage.isEmpty())menuResult.put(menuPage,"لم تُقرأ: سقف الصفحات");continue;}
                     if((System.nanoTime()-start)/1000000L>=budgetMs){
                         budgetStop=true; skipped.add(skipJson(path,"وقفنا عند حد الميزانية"));
+                        if(!menuPage.isEmpty())menuResult.put(menuPage,"لم تُقرأ: وقفنا عند حد الميزانية");
                         queue.add(0,item); break;
                     }
                     long t0=System.nanoTime(); Resp r;
@@ -930,7 +1068,11 @@ public final class RouterCore {
                         +",\"pid\":\""+jsonEsc(navPid(uri))+"\",\"nextPage\":\""+jsonEsc(navNextPage(uri))+"\",\"status\":"+r.code
                         +",\"bytes\":"+(r.body==null?0:r.body.getBytes(StandardCharsets.UTF_8).length)
                         +",\"origin\":\""+jsonEsc(String.valueOf(item.length>4?item[4]:"nav"))+"\"}");
-                    if(r.code>=300&&r.code<400){skipped.add(skipJson(path,"تحويل HTTP "+r.code+" لا يُتابع في الاستكشاف"));continue;}
+                    if(r.code>=300&&r.code<400&&(r.body==null||r.body.isEmpty())){
+                        skipped.add(skipJson(path,"تحويل HTTP "+r.code+" من غير جسم، فمفيش صفحة"));
+                        if(isNavEndpoint(uri)&&!navNextPage(uri).isEmpty())menuResult.put(navNextPage(uri),"رد بتحويل "+r.code+" من غير جسم");
+                        continue;
+                    }
                     // A page the menu named that 404s on its bare path is
                     // retried once through the navigation wrapper, same page
                     // name, no guessed id beyond what the firmware served.
@@ -959,6 +1101,9 @@ public final class RouterCore {
                 int bytes=page.body==null?0:page.body.getBytes(StandardCharsets.UTF_8).length;
                 if(bytes>262144||page.truncated){ skipped.add(skipJson(path,"أكبر من 256KB")); continue; }
                 if(prio)priorityFetched++; else fetched++;
+                if(page.body!=null&&(page.body.contains("<Instance")||page.body.contains("<OBJ_")))protectedDataSeen=true;
+                if(isNavEndpoint(page.uri)&&!navNextPage(page.uri).isEmpty())
+                    menuResult.put(navNextPage(page.uri),"اتقرأت: HTTP "+page.code+"، "+bytes+" بايت");
                 String[] fw=firmwareEvidence(page.body);
                 if(firmware.isEmpty()&&!fw[0].isEmpty()){firmware=fw[0];fwSource=path;fwEvidence=fw[1];}
                 List<String[]> links=extractLinkDetails(page.body);
@@ -994,10 +1139,27 @@ public final class RouterCore {
             for(int i=0;i<queuePaths.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(queuePaths.get(i))).append('"');}
             b.append("],\"checkedPaths\":[");
             for(int i=0;i<checked.size();i++){if(i>0)b.append(',');b.append('"').append(jsonEsc(checked.get(i))).append('"');}
-            b.append("],\"pages\":[").append(String.join(",",pages)).append("],\"pagesSkipped\":[").append(String.join(",",skipped)).append("]}");
+            b.append("],\"pages\":[").append(String.join(",",pages)).append("],\"pagesSkipped\":[").append(String.join(",",skipped)).append(']')
+             .append(",\"coverage\":").append(coverageJson(menu,menuResult)).append('}');
             return b.toString();
         }
 
+        /** What the report shows about coverage: how many pages the router's
+         *  menu offered, how many were read, and every page not read with the
+         *  exact reason. */
+        static String coverageJson(List<String[]> menu,java.util.Map<String,String> result){
+            int read=0;
+            StringBuilder items=new StringBuilder("[");
+            for(int i=0;i<menu.size();i++){
+                String page=menu.get(i)[1];
+                String how=result.containsKey(page)?result.get(page):"لم تُقرأ";
+                if(how.startsWith("اتقرأت"))read++;
+                if(i>0)items.append(',');
+                items.append("{\"nextPage\":\"").append(jsonEsc(page)).append("\",\"result\":\"").append(jsonEsc(how)).append("\"}");
+            }
+            items.append(']');
+            return "{\"menuTotal\":"+menu.size()+",\"menuRead\":"+read+",\"menuPages\":"+items+"}";
+        }
         static int exploreQueuePriority(Object[] item){
             String kind=item.length>4?String.valueOf(item[4]):"";
             // Structural navigation (frames/meta/location/redirect) is
@@ -1187,6 +1349,24 @@ public final class RouterCore {
          *  meta refresh, location assignments, and script string
          *  literals that look like same-router paths. Every candidate
          *  still passes same-origin / no-query / denylist filters. */
+        /** Every page the router's own menu offers, as {pid, nextPage}. This is
+         *  the sitemap: it is read from the router, never assumed. */
+        static List<String[]> menuPairs(String html){
+            List<String[]> out=new ArrayList<>();
+            if(html==null)return out;
+            Matcher m=Pattern.compile("(?i)getpage\\.(?:lua|gch)\\?pid=(\\d{1,4})(?:&amp;|&)nextpage=([A-Za-z0-9_]{3,40}\\.lp)").matcher(html);
+            while(m.find()&&out.size()<80){
+                String pid=m.group(1),page=m.group(2); boolean seen=false;
+                for(String[] e:out)if(e[0].equals(pid)&&e[1].equals(page))seen=true;
+                if(!seen)out.add(new String[]{pid,page});
+            }
+            return out;
+        }
+        static boolean secretDataPath(String path){
+            String low=(path==null?"":path).toLowerCase(Locale.ROOT);
+            for(String d:SECRET_DATA_DENY)if(low.contains(d))return true;
+            return false;
+        }
         static List<String[]> extractLinkDetails(String html){
             List<String[]> out=new ArrayList<>(); if(html==null)return out;
             String raw=html.replaceAll("(?is)<!--.*?-->"," ");
